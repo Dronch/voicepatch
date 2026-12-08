@@ -4,9 +4,26 @@ version = "0.1.0a1"
 description = "Provider-neutral speech-session runtime"
 readme = "README.md"
 requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Typing :: Typed",
+]
 dependencies = [
     "pydantic>=2.12,<3",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Dronch/voicepatch"
+Repository = "https://github.com/Dronch/voicepatch"
+Issues = "https://github.com/Dronch/voicepatch/issues"
+"Release notes" = "https://github.com/Dronch/voicepatch/releases"
 
 [project.optional-dependencies]
 server = []

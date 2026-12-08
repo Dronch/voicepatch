@@ -1,4 +1,4 @@
-.PHONY: install format lint typecheck architecture schemas schemas-check test check pre-commit lock build package-check
+.PHONY: install format lint typecheck architecture schemas schemas-check test check pre-commit lock build package-check release-tag-check
 
 install:
 	uv sync --locked
@@ -40,3 +40,7 @@ build:
 
 package-check:
 	uv run twine check --strict dist/*
+	uv run python scripts/check_distributions.py dist/*
+
+release-tag-check:
+	uv run python scripts/check_release_tag.py "$(TAG)"
