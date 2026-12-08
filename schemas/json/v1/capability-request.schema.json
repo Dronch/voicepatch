@@ -1,0 +1,26 @@
+{
+  "$defs": {
+    "CapabilityMap": {
+      "additionalProperties": {
+        "$ref": "#/$defs/CapabilityValue"
+      },
+      "type": "object"
+    },
+    "CapabilityValue": {
+      "$ref": "#/$defs/JsonValue"
+    },
+    "JsonValue": {}
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "preferred": {
+      "$ref": "#/$defs/CapabilityMap"
+    },
+    "required": {
+      "$ref": "#/$defs/CapabilityMap"
+    }
+  },
+  "title": "CapabilityRequest",
+  "type": "object"
+}

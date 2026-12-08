@@ -1,0 +1,31 @@
+{
+  "$defs": {
+    "CapabilityMap": {
+      "additionalProperties": {
+        "$ref": "#/$defs/CapabilityValue"
+      },
+      "type": "object"
+    },
+    "CapabilityValue": {
+      "$ref": "#/$defs/JsonValue"
+    },
+    "JsonValue": {}
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "effective": {
+      "$ref": "#/$defs/CapabilityMap"
+    },
+    "unavailable_preferred": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Unavailable Preferred",
+      "type": "array",
+      "uniqueItems": true
+    }
+  },
+  "title": "NegotiatedCapabilities",
+  "type": "object"
+}

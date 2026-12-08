@@ -1,0 +1,87 @@
+{
+  "$defs": {
+    "ErrorCode": {
+      "enum": [
+        "invalid_argument",
+        "protocol_error",
+        "unsupported_capability",
+        "unauthenticated",
+        "permission_denied",
+        "not_found",
+        "conflict",
+        "failed_precondition",
+        "resource_exhausted",
+        "deadline_exceeded",
+        "unavailable",
+        "cancelled",
+        "internal"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    },
+    "ErrorScope": {
+      "enum": [
+        "message",
+        "generation",
+        "session",
+        "connection"
+      ],
+      "title": "ErrorScope",
+      "type": "string"
+    },
+    "JsonValue": {}
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "$ref": "#/$defs/ErrorCode"
+    },
+    "details": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "title": "Details",
+      "type": "object"
+    },
+    "error_id": {
+      "format": "uuid",
+      "title": "Error Id",
+      "type": "string"
+    },
+    "message": {
+      "minLength": 1,
+      "title": "Message",
+      "type": "string"
+    },
+    "retry_after_ms": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Retry After Ms"
+    },
+    "retryable": {
+      "title": "Retryable",
+      "type": "boolean"
+    },
+    "scope": {
+      "$ref": "#/$defs/ErrorScope"
+    }
+  },
+  "required": [
+    "error_id",
+    "code",
+    "message",
+    "scope",
+    "retryable"
+  ],
+  "title": "ErrorInfo",
+  "type": "object"
+}
