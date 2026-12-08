@@ -17,6 +17,7 @@ local-audio = []
 
 [dependency-groups]
 dev = [
+    "import-linter>=2.17,<3",
     "mypy>=1.18,<2",
     "pre-commit>=4.7,<5",
     "pytest>=9,<10",
@@ -66,6 +67,88 @@ testpaths = ["tests"]
 asyncio_mode = "strict"
 asyncio_default_fixture_loop_scope = "function"
 asyncio_default_test_loop_scope = "function"
+
+[tool.importlinter]
+root_package = "voicepatch"
+
+[[tool.importlinter.contracts]]
+id = "contracts-independent"
+name = "Contracts do not depend on other VoicePatch packages"
+type = "forbidden"
+source_modules = ["voicepatch.contracts"]
+forbidden_modules = [
+    "voicepatch.adapters",
+    "voicepatch.audio",
+    "voicepatch.observability",
+    "voicepatch.playback",
+    "voicepatch.ports",
+    "voicepatch.runtime",
+    "voicepatch.server",
+    "voicepatch.testing",
+    "voicepatch.turntaking",
+]
+
+[[tool.importlinter.contracts]]
+id = "ports-isolated"
+name = "Ports depend only on contracts within VoicePatch"
+type = "forbidden"
+source_modules = ["voicepatch.ports"]
+forbidden_modules = [
+    "voicepatch.adapters",
+    "voicepatch.audio",
+    "voicepatch.observability",
+    "voicepatch.playback",
+    "voicepatch.runtime",
+    "voicepatch.server",
+    "voicepatch.testing",
+    "voicepatch.turntaking",
+]
+
+[[tool.importlinter.contracts]]
+id = "core-isolated"
+name = "Core does not depend on adapters, server, or testing"
+type = "forbidden"
+source_modules = [
+    "voicepatch.audio",
+    "voicepatch.playback",
+    "voicepatch.runtime",
+    "voicepatch.turntaking",
+]
+forbidden_modules = [
+    "voicepatch.adapters",
+    "voicepatch.server",
+    "voicepatch.testing",
+]
+
+[[tool.importlinter.contracts]]
+id = "adapters-isolated"
+name = "Adapters do not depend on runtime internals"
+type = "forbidden"
+source_modules = ["voicepatch.adapters"]
+forbidden_modules = [
+    "voicepatch.audio",
+    "voicepatch.playback",
+    "voicepatch.runtime",
+    "voicepatch.server",
+    "voicepatch.testing",
+    "voicepatch.turntaking",
+]
+
+[[tool.importlinter.contracts]]
+id = "adapter-selection"
+name = "Only composition roots select adapters"
+type = "forbidden"
+source_modules = [
+    "voicepatch.audio",
+    "voicepatch.contracts",
+    "voicepatch.observability",
+    "voicepatch.playback",
+    "voicepatch.ports",
+    "voicepatch.runtime",
+    "voicepatch.testing",
+    "voicepatch.turntaking",
+]
+forbidden_modules = ["voicepatch.adapters"]
 
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14"]

@@ -33,3 +33,10 @@ repos:
         language: system
         pass_filenames: false
         files: ^(src|tests)/.*\.py$|^pyproject\.toml$
+
+      - id: import-linter
+        name: import linter
+        entry: uv run --frozen lint-imports --no-cache
+        language: system
+        pass_filenames: false
+        files: ^src/voicepatch/.*\.py$|^pyproject\.toml$

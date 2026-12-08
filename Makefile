@@ -1,4 +1,4 @@
-.PHONY: install format lint typecheck test check pre-commit lock build package-check
+.PHONY: install format lint typecheck architecture test check pre-commit lock build package-check
 
 install:
 	uv sync --locked
@@ -15,10 +15,13 @@ lint:
 typecheck:
 	uv run mypy src tests
 
+architecture:
+	uv run lint-imports --no-cache
+
 test:
 	uv run pytest
 
-check: lint typecheck test
+check: lint typecheck architecture test
 
 pre-commit:
 	uv run pre-commit run --all-files
