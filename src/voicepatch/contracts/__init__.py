@@ -1,5 +1,10 @@
 from .audio import AudioFormat, AudioFrame, SampleFormat
-from .capabilities import CapabilityRequest, NegotiatedCapabilities
+from .capabilities import (
+    CapabilityMap,
+    CapabilityRequest,
+    CapabilityValue,
+    NegotiatedCapabilities,
+)
 from .errors import ErrorCode, ErrorInfo, ErrorScope
 from .identifiers import (
     ConnectionId,
@@ -17,11 +22,14 @@ from .identifiers import (
     UtteranceId,
 )
 from .session import SessionContext, SessionPrincipal
+from .speech import SpeechObservation, TranscriptEvent, TranscriptKind
 
 __all__ = (
     "AudioFormat",
     "AudioFrame",
+    "CapabilityMap",
     "CapabilityRequest",
+    "CapabilityValue",
     "ConnectionId",
     "ConversationId",
     "ErrorCode",
@@ -38,8 +46,11 @@ __all__ = (
     "SessionContext",
     "SessionId",
     "SessionPrincipal",
+    "SpeechObservation",
     "SubjectId",
     "TenantId",
+    "TranscriptEvent",
+    "TranscriptKind",
     "TurnId",
     "UtteranceId",
 )

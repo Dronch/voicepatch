@@ -10,12 +10,15 @@ from pydantic import (
     model_validator,
 )
 
+type CapabilityValue = JsonValue
+type CapabilityMap = Mapping[str, CapabilityValue]
+
 
 class CapabilityRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    required: Mapping[str, JsonValue] = Field(default_factory=dict)
-    preferred: Mapping[str, JsonValue] = Field(default_factory=dict)
+    required: CapabilityMap = Field(default_factory=dict)
+    preferred: CapabilityMap = Field(default_factory=dict)
 
     @field_validator("required", "preferred")
     @classmethod
@@ -41,7 +44,7 @@ class CapabilityRequest(BaseModel):
 class NegotiatedCapabilities(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    effective: Mapping[str, JsonValue] = Field(default_factory=dict)
+    effective: CapabilityMap = Field(default_factory=dict)
     unavailable_preferred: frozenset[str] = Field(default_factory=frozenset)
 
     @field_validator("effective")
@@ -62,4 +65,9 @@ class NegotiatedCapabilities(BaseModel):
         return value
 
 
-__all__ = ("CapabilityRequest", "NegotiatedCapabilities")
+__all__ = (
+    "CapabilityMap",
+    "CapabilityRequest",
+    "CapabilityValue",
+    "NegotiatedCapabilities",
+)

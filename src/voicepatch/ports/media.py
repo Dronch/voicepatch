@@ -1,0 +1,33 @@
+from collections.abc import AsyncIterator
+from typing import Protocol
+
+from voicepatch.contracts import AudioFrame, CapabilityMap
+
+
+class MediaTransport(Protocol):
+    @property
+    def capabilities(self) -> CapabilityMap: ...
+
+    def incoming_audio(self) -> AsyncIterator[AudioFrame]: ...
+
+    async def send_audio(self, frame: AudioFrame) -> None: ...
+
+    async def break_playback(self) -> None: ...
+
+    async def aclose(self) -> None: ...
+
+
+class CallControl(Protocol):
+    @property
+    def capabilities(self) -> CapabilityMap: ...
+
+    async def answer(self) -> None: ...
+
+    async def hangup(self) -> None: ...
+
+    async def transfer(self, target: str) -> None: ...
+
+    async def aclose(self) -> None: ...
+
+
+__all__ = ("CallControl", "MediaTransport")
