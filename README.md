@@ -1,1 +1,1 @@
-# DuplexMind
+# VoicePatch
