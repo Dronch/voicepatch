@@ -57,6 +57,24 @@ update the architecture decision with the owner before implementing it.
 - Preserve the small documented public API; avoid exporting implementation
   details accidentally.
 
+## Git Workflow
+
+- Use short-lived branches and merge pull requests into `main` with squash
+  merge. Do not create merge commits or preserve incidental branch commits in
+  `main`.
+- Format commit subjects and pull request titles as Conventional Commits:
+  `<type>[optional scope][!]: <description>`.
+- Use `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, or
+  `chore` as the type. Add `!` and a `BREAKING CHANGE:` footer for an incompatible
+  public change.
+- Keep subjects concise, imperative, lowercase after the colon, and free of a
+  trailing period.
+- Treat the pull request title as the future squash commit subject. Before
+  merging, make sure it describes the complete user-visible or technical
+  outcome rather than the implementation steps or branch history.
+- Prefer one coherent change per pull request. Put rationale, verification, and
+  migration details in the pull request body, not in the title.
+
 ## Testing Policy
 
 Tests must be sufficient, not exhaustive.
