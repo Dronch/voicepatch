@@ -1,4 +1,4 @@
-.PHONY: install format lint typecheck test check pre-commit lock build
+.PHONY: install format lint typecheck test check pre-commit lock build package-check
 
 install:
 	uv sync --locked
@@ -27,4 +27,7 @@ lock:
 	uv lock --check
 
 build:
-	uv build
+	uv build --no-sources
+
+package-check:
+	uv run twine check --strict dist/*
