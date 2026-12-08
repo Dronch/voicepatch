@@ -35,9 +35,7 @@ class CapabilityRequest(BaseModel):
         overlap = self.required.keys() & self.preferred.keys()
         if overlap:
             names = ", ".join(sorted(overlap))
-            raise ValueError(
-                f"capabilities cannot be both required and preferred: {names}"
-            )
+            raise ValueError(f"capabilities cannot be both required and preferred: {names}")
         return self
 
 

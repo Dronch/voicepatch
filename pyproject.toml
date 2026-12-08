@@ -18,13 +18,53 @@ local-audio = []
 [dependency-groups]
 dev = [
     "mypy>=1.18,<2",
+    "pre-commit>=4.7,<5",
     "pytest>=9,<10",
     "pytest-asyncio>=1.3,<2",
     "ruff>=0.14,<1",
 ]
 
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "ASYNC",
+    "B",
+    "E4",
+    "E7",
+    "E9",
+    "F",
+    "I",
+    "PLC",
+    "PLE",
+    "PLW",
+    "RUF",
+    "SIM",
+    "UP",
+]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true
+pretty = true
+show_error_codes = true
+
 [tool.pytest.ini_options]
+minversion = "9.0"
+addopts = ["--strict-config", "--strict-markers", "-ra"]
+testpaths = ["tests"]
+asyncio_mode = "strict"
 asyncio_default_fixture_loop_scope = "function"
+asyncio_default_test_loop_scope = "function"
 
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14"]
