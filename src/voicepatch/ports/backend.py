@@ -5,6 +5,7 @@ from voicepatch.contracts import (
     BackendCommand,
     BackendEvent,
     CapabilityMap,
+    CommandResult,
     NegotiatedCapabilities,
     SessionContext,
 )
@@ -12,6 +13,8 @@ from voicepatch.contracts import (
 
 class BackendSession(Protocol):
     async def send_event(self, event: BackendEvent) -> None: ...
+
+    async def send_result(self, result: CommandResult) -> None: ...
 
     def commands(self) -> AsyncIterator[BackendCommand]: ...
 

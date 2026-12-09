@@ -4,6 +4,7 @@ from voicepatch.contracts import (
     BackendCommand,
     BackendEvent,
     CapabilityMap,
+    CommandResult,
     NegotiatedCapabilities,
     SessionContext,
 )
@@ -23,6 +24,7 @@ class FakeBackendSession:
         self._send_scenario = send
         self._close_scenario = close
         self.sent_events: list[BackendEvent] = []
+        self.sent_results: list[CommandResult] = []
         self.close_count = 0
         self.closed = False
 
@@ -30,6 +32,11 @@ class FakeBackendSession:
         ensure_open(self.closed, "backend session")
         await run_scenario(self._send_scenario)
         self.sent_events.append(event)
+
+    async def send_result(self, result: CommandResult) -> None:
+        ensure_open(self.closed, "backend session")
+        await run_scenario(self._send_scenario)
+        self.sent_results.append(result)
 
     def commands(self) -> AsyncIterator[BackendCommand]:
         return self._iterate_commands()

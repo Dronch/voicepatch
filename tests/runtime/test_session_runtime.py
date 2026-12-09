@@ -74,6 +74,7 @@ def _config() -> SessionRuntimeConfig:
         utterance_endpoint_ms=700,
         pre_roll_ms=200,
         control_queue_capacity=16,
+        command_result_cache_capacity=32,
         transcript_buffer_capacity_chars=4_096,
         inbound_audio_queue_capacity_ms=500,
         outbound_audio_queue_capacity_ms=400,

@@ -19,6 +19,7 @@ def _config_values() -> dict[str, Any]:
         "utterance_endpoint_ms": 700,
         "pre_roll_ms": 200,
         "control_queue_capacity": 64,
+        "command_result_cache_capacity": 128,
         "transcript_buffer_capacity_chars": 4_096,
         "inbound_audio_queue_capacity_ms": 500,
         "outbound_audio_queue_capacity_ms": 400,
@@ -41,6 +42,7 @@ def test_session_runtime_config_accepts_explicit_consistent_limits() -> None:
         {"pause_notification_ms": 700},
         {"pre_roll_ms": 501},
         {"control_queue_capacity": 0},
+        {"command_result_cache_capacity": 0},
         {"transcript_buffer_capacity_chars": 0},
     ],
 )

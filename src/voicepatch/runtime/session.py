@@ -6,7 +6,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from voicepatch.contracts import (
+    BackendCommand,
     BackendEvent,
+    CommandResult,
     ErrorCode,
     ErrorId,
     ErrorInfo,
@@ -56,16 +58,19 @@ from voicepatch.turntaking import (
 )
 
 from .audio_input import AudioInputFailure, InboundAudioDataPlane
+from .commands import CommandProcessor
 from .config import SessionRuntimeConfig
 from .control_queue import BoundedControlQueue, ControlQueueFull
 from .reducer import (
     BackendConnected,
+    CancelGeneration,
     EmitSessionClosed,
     EmitSessionStarted,
     EmitSpeechPaused,
     EmitSpeechResumed,
     EmitSpeechStarted,
     EmitUtteranceCommitted,
+    FinishGeneration,
     ReducerEffect,
     ReducerInput,
     SessionActivated,
@@ -74,6 +79,8 @@ from .reducer import (
     SpeechPaused,
     SpeechResumed,
     SpeechStarted,
+    StartGeneration,
+    SynthesizeSegment,
     UtteranceCommitted,
     UtteranceTranscript,
     reduce_session,
@@ -110,13 +117,26 @@ class _ShutdownRequested:
 
 
 @dataclass(frozen=True, slots=True)
+class _RecordCommand:
+    command: BackendCommand
+
+
+@dataclass(frozen=True, slots=True)
+class _SendCommandResult:
+    result: CommandResult
+
+
+type _RuntimeEffect = ReducerEffect | _RecordCommand | _SendCommandResult
+
+
+@dataclass(frozen=True, slots=True)
 class _EffectSucceeded:
-    effect: ReducerEffect
+    effect: _RuntimeEffect
 
 
 @dataclass(frozen=True, slots=True)
 class _EffectFailed:
-    effect: ReducerEffect
+    effect: _RuntimeEffect
     error: Exception
 
 
@@ -136,6 +156,11 @@ class _STTDiscontinuity:
 
 
 @dataclass(frozen=True, slots=True)
+class _BackendCommandReceived:
+    command: BackendCommand
+
+
+@dataclass(frozen=True, slots=True)
 class _StopEffects:
     pass
 
@@ -148,8 +173,9 @@ type _ControlMessage = (
     | _TurnEventReceived
     | _TranscriptReceived
     | _STTDiscontinuity
+    | _BackendCommandReceived
 )
-type _EffectMessage = ReducerEffect | _StopEffects
+type _EffectMessage = _RuntimeEffect | _StopEffects
 
 
 class SessionRuntimeError(RuntimeError):
@@ -180,6 +206,11 @@ class SessionRuntime:
         self._control_queue = BoundedControlQueue[_ControlMessage](config.control_queue_capacity)
         self._effect_queue = BoundedControlQueue[_EffectMessage](config.control_queue_capacity)
         self._transcripts = TranscriptAssembler(config.transcript_buffer_capacity_chars)
+        self._commands = CommandProcessor(
+            config.command_result_cache_capacity,
+            dependencies.clock,
+            dependencies.identifiers,
+        )
         self._handles: _SessionHandles | None = None
         self._pending_shutdown: SessionTerminated | None = None
         self._started = asyncio.Event()
@@ -341,6 +372,10 @@ class SessionRuntime:
                     self._read_stt_events(handles.stt),
                     name=f"voicepatch:{self._context.session_id}:stt-events",
                 )
+                backend_commands = task_group.create_task(
+                    self._read_backend_commands(handles.backend),
+                    name=f"voicepatch:{self._context.session_id}:backend-commands",
+                )
                 draining = task_group.create_task(
                     self._draining.wait(),
                     name=f"voicepatch:{self._context.session_id}:draining",
@@ -352,6 +387,8 @@ class SessionRuntime:
                 await _cancel_and_wait(draining)
                 reader.cancel()
                 await _cancel_and_wait(reader)
+                backend_commands.cancel()
+                await _cancel_and_wait(backend_commands)
                 await run_with_deadline(
                     asyncio.gather(vad, stt, transcript_events, control, effects),
                     clock=self._dependencies.clock,
@@ -384,6 +421,10 @@ class SessionRuntime:
     async def _read_stt_events(self, stt: STTSession) -> None:
         async for event in stt.events():
             await self._control_queue.put(_TranscriptReceived(event))
+
+    async def _read_backend_commands(self, backend: BackendSession) -> None:
+        async for command in backend.commands():
+            await self._control_queue.put(_BackendCommandReceived(command))
 
     async def _run_control_actor(self) -> None:
         self._apply(BackendConnected())
@@ -423,6 +464,9 @@ class SessionRuntime:
             if isinstance(message, _STTDiscontinuity):
                 self._transcripts.start_recognition_epoch()
                 continue
+            if isinstance(message, _BackendCommandReceived):
+                self._process_backend_command(message.command)
+                continue
             if isinstance(message, _ShutdownRequested):
                 self._start_shutdown(message.termination)
                 continue
@@ -436,6 +480,14 @@ class SessionRuntime:
             self._draining.set()
         self._maybe_terminate()
 
+    def _process_backend_command(self, command: BackendCommand) -> None:
+        resolution = self._commands.process(self._state, command)
+        self._enqueue_effect(_RecordCommand(command))
+        self._state = resolution.state
+        self._enqueue_effect(_SendCommandResult(resolution.result))
+        for effect in resolution.effects:
+            self._enqueue_effect(effect)
+
     async def _run_effect_executor(self) -> None:
         while True:
             effect = await self._effect_queue.get()
@@ -448,8 +500,19 @@ class SessionRuntime:
             else:
                 await self._control_queue.put(_EffectSucceeded(effect))
 
-    async def _execute_effect(self, effect: ReducerEffect) -> None:
+    async def _execute_effect(self, effect: _RuntimeEffect) -> None:
         handles = self._require_handles()
+        if isinstance(effect, _RecordCommand):
+            await self._dependencies.event_journal.append(effect.command)
+            return
+        if isinstance(effect, _SendCommandResult):
+            await handles.backend.send_result(effect.result)
+            await self._dependencies.event_journal.append(effect.result)
+            return
+        if isinstance(
+            effect, (StartGeneration, CancelGeneration, SynthesizeSegment, FinishGeneration)
+        ):
+            return
         event: BackendEvent
         if isinstance(effect, EmitSessionStarted):
             event = SessionStartedEvent(

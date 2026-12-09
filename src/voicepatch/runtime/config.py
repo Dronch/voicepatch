@@ -24,6 +24,7 @@ class SessionRuntimeConfig(BaseModel):
     utterance_endpoint_ms: int = Field(gt=0)
     pre_roll_ms: int = Field(gt=0)
     control_queue_capacity: int = Field(gt=0)
+    command_result_cache_capacity: int = Field(gt=0)
     transcript_buffer_capacity_chars: int = Field(gt=0)
     inbound_audio_queue_capacity_ms: int = Field(gt=0)
     outbound_audio_queue_capacity_ms: int = Field(gt=0)

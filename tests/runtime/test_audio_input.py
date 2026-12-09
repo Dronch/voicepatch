@@ -73,6 +73,7 @@ def _config(
         utterance_endpoint_ms=700,
         pre_roll_ms=min(40, capacity_ms),
         control_queue_capacity=16,
+        command_result_cache_capacity=32,
         transcript_buffer_capacity_chars=transcript_capacity_chars,
         inbound_audio_queue_capacity_ms=capacity_ms,
         outbound_audio_queue_capacity_ms=400,
