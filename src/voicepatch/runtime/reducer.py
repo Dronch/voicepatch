@@ -281,12 +281,10 @@ def _terminate_session(state: SessionState, input: SessionTerminated) -> Reducer
         return _session_not_quiescent(state, "user speech is still active")
     if state.output.phase is not OutputPhase.IDLE:
         return _session_not_quiescent(state, "output generation is still active")
-    if state.backend_link is not BackendLinkPhase.CLOSED:
-        return _session_not_quiescent(state, "backend link is not closed")
-
     next_state = replace(
         state,
         lifecycle=SessionLifecycle.TERMINATED,
+        backend_link=BackendLinkPhase.CLOSED,
         terminal_outcome=input.outcome,
         terminal_error=input.error,
     )
