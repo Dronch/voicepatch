@@ -85,6 +85,8 @@ def test_rejected_command_requires_error_details() -> None:
             status=CommandStatus.REJECTED,
         )
 
+
+def test_rejected_command_accepts_error_details() -> None:
     result = CommandResult(
         message_id=MessageId(uuid4()),
         session_id=SessionId(uuid4()),

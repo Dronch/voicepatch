@@ -63,9 +63,10 @@ def test_short_noise_burst_does_not_create_an_utterance() -> None:
         _observe(manager, 1, 0.9),
         _observe(manager, 2, 0.1),
     ]
+    finished = manager.finish()
 
     assert all(frames == () and events == () for frames, events in decisions)
-    assert manager.finish().events == ()
+    assert finished.events == ()
 
 
 def test_confirmed_speech_pauses_resumes_and_commits_once() -> None:
@@ -94,6 +95,8 @@ def test_confirmed_speech_pauses_resumes_and_commits_once() -> None:
         frames, emitted = _observe(manager, sequence, probability)
         routed_sequences.extend(frames)
         events.extend(emitted)
+    committed = events[-1]
+    finished = manager.finish()
 
     assert [type(event) for event in events] == [
         SpeechStarted,
@@ -104,12 +107,11 @@ def test_confirmed_speech_pauses_resumes_and_commits_once() -> None:
     ]
     assert len({event.utterance_id for event in events}) == 1
     assert routed_sequences == list(range(15))
-    committed = events[-1]
     assert isinstance(committed, UtteranceCommitted)
     assert committed.speech_started_at_ns == 20_000_000
     assert committed.speech_ended_at_ns == 200_000_000
     assert committed.committed_at_ns == 300_000_000
-    assert manager.finish().events == ()
+    assert finished.events == ()
 
 
 def test_barge_in_is_signalled_only_after_speech_confirmation() -> None:
@@ -118,10 +120,10 @@ def test_barge_in_is_signalled_only_after_speech_confirmation() -> None:
     first = _observe(manager, 0, 0.9, output_active=True)
     second = _observe(manager, 1, 0.9, output_active=True)
     third = _observe(manager, 2, 0.9, output_active=True)
+    started = third[1][0]
 
     assert first[1] == ()
     assert second[1] == ()
     assert len(third[1]) == 1
-    started = third[1][0]
     assert isinstance(started, SpeechStarted)
     assert started.barge_in is True

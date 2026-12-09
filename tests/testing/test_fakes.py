@@ -105,16 +105,18 @@ async def test_fake_media_uses_explicit_gate_and_stream_error() -> None:
 
     send = asyncio.create_task(media.send_audio(_frame(1)))
     await gate.wait_until_entered()
-    assert media.sent_audio == []
-
+    sent_while_blocked = list(media.sent_audio)
     gate.release()
     await send
-    assert media.sent_audio == [_frame(1)]
-
+    sent_after_release = list(media.sent_audio)
     incoming = media.incoming_audio()
-    assert await anext(incoming) == _frame()
+    first_incoming = await anext(incoming)
     with pytest.raises(RuntimeError, match="incoming audio failed"):
         await anext(incoming)
+
+    assert sent_while_blocked == []
+    assert sent_after_release == [_frame(1)]
+    assert first_incoming == _frame()
 
 
 @pytest.mark.asyncio
@@ -146,8 +148,9 @@ async def test_fake_tts_cancel_stops_blocked_audio_stream() -> None:
     await gate.wait_until_entered()
 
     await generation.cancel()
+    collected_audio = await audio
 
-    assert await audio == []
+    assert collected_audio == []
 
 
 @pytest.mark.asyncio
@@ -204,25 +207,25 @@ async def test_fake_providers_follow_scripts_and_track_lifecycle() -> None:
         journal,
     )
 
-    assert await _collect(media.incoming_audio()) == [frame]
+    incoming_audio = await _collect(media.incoming_audio())
     await media.break_playback()
 
     vad_session = await vad.open_session(context, AUDIO_FORMAT)
-    assert await vad_session.observe(frame) == observation
+    observed = await vad_session.observe(frame)
 
     stt_session = await stt.open_session(context, AUDIO_FORMAT, language="en")
     await stt_session.write(frame)
     await stt_session.finish_input()
-    assert await _collect(stt_session.events()) == [transcript]
+    transcript_events = await _collect(stt_session.events())
 
     tts_session = await tts.open_session(context)
     generation = await tts_session.start_generation(tts_request)
-    assert await _collect(generation.audio()) == [frame]
+    generated_audio = await _collect(generation.audio())
     await generation.cancel()
 
     backend_session = await backend.open_session(context, NegotiatedCapabilities())
     await backend_session.send_event(event)
-    assert await _collect(backend_session.commands()) == [command]
+    backend_commands = await _collect(backend_session.commands())
 
     await generation.aclose()
     await tts_session.aclose()
@@ -231,6 +234,11 @@ async def test_fake_providers_follow_scripts_and_track_lifecycle() -> None:
     await backend_session.aclose()
     await media.aclose()
 
+    assert incoming_audio == [frame]
+    assert observed == observation
+    assert transcript_events == [transcript]
+    assert generated_audio == [frame]
+    assert backend_commands == [command]
     assert media.break_count == 1
     assert generation.cancelled
     assert generation.close_count == 1
@@ -285,8 +293,11 @@ async def test_memory_adapters_and_passthrough_resampler_record_boundary_data() 
     await no_op_journal.flush(context.session_id)
 
     resampler = PassthroughResamplerFactory().create(AUDIO_FORMAT, AUDIO_FORMAT)
-    assert resampler.process(_frame()) == (_frame(),)
-    assert resampler.flush() == ()
+    processed = resampler.process(_frame())
+    flushed = resampler.flush()
+    await ledger.aclose()
+    await journal.aclose()
+    await no_op_journal.aclose()
 
     with pytest.raises(ValueError, match="identical formats"):
         PassthroughResamplerFactory().create(
@@ -294,10 +305,8 @@ async def test_memory_adapters_and_passthrough_resampler_record_boundary_data() 
             AudioFormat(sample_rate_hz=24_000),
         )
 
-    await ledger.aclose()
-    await journal.aclose()
-    await no_op_journal.aclose()
-
+    assert processed == (_frame(),)
+    assert flushed == ()
     assert ledger.records == [record]
     assert ledger.flushed_sessions == [context.session_id]
     assert journal.records == [event]

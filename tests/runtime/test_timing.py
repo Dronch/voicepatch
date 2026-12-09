@@ -19,11 +19,11 @@ async def test_manual_clock_wakes_due_waiters_in_registration_order() -> None:
     await asyncio.sleep(0)
 
     clock.advance_to_ns(9)
-    assert not any(task.done() for task in tasks)
-
+    completed_before_deadline = any(task.done() for task in tasks)
     clock.advance_ns(1)
     await asyncio.gather(*tasks)
 
+    assert not completed_before_deadline
     assert wake_order == ["first", "second", "third"]
     assert clock.pending_waiter_count == 0
 
@@ -33,12 +33,12 @@ async def test_manual_clock_removes_cancelled_waiter() -> None:
     clock = ManualClock()
     task = asyncio.create_task(clock.sleep_until_ns(10))
     await asyncio.sleep(0)
-
-    assert clock.pending_waiter_count == 1
+    pending_before_cancel = clock.pending_waiter_count
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
+    assert pending_before_cancel == 1
     assert clock.pending_waiter_count == 0
 
 
@@ -63,12 +63,12 @@ async def test_deadline_cancels_the_operation() -> None:
         )
     )
     await operation_started.wait()
-    assert clock.pending_waiter_count == 1
-
+    pending_before_deadline = clock.pending_waiter_count
     clock.advance_ns(10)
     with pytest.raises(DeadlineExceeded):
         await task
 
+    assert pending_before_deadline == 1
     assert operation_cancelled.is_set()
     assert clock.pending_waiter_count == 0
 
@@ -88,8 +88,9 @@ async def test_completed_operation_removes_deadline_waiter() -> None:
     await asyncio.sleep(0)
 
     result.set_result("done")
+    completed_result = await task
 
-    assert await task == "done"
+    assert completed_result == "done"
     assert clock.pending_waiter_count == 0
 
 

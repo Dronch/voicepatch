@@ -31,15 +31,17 @@ def test_inbound_audio_overflow_reports_loss_and_marks_first_retained_frame() ->
     queue.put(_frame(1))
 
     dropped = queue.put(_frame(2))
+    queued_duration = queue.queued_duration_ms
+    retained = queue.get_nowait()
+    final = queue.get_nowait()
 
     assert dropped.frame_count == 1
     assert dropped.sample_count == 320
     assert dropped.duration_ms == Fraction(20)
-    assert queue.queued_duration_ms == Fraction(40)
-    retained = queue.get_nowait()
+    assert queued_duration == Fraction(40)
     assert retained.sequence == 1
     assert retained.discontinuity is True
-    assert queue.get_nowait() == _frame(2)
+    assert final == _frame(2)
 
 
 def test_inbound_audio_rejects_frame_larger_than_capacity_without_mutation() -> None:

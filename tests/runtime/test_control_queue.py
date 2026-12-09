@@ -23,19 +23,24 @@ def test_control_queue_reports_overflow_without_dropping_existing_item() -> None
 
 
 @pytest.mark.asyncio
-async def test_control_queue_close_wakes_blocked_producer_and_consumer() -> None:
+async def test_control_queue_close_wakes_blocked_producer() -> None:
     producer_queue = BoundedControlQueue[str](capacity=1)
     producer_queue.put_nowait("existing")
     producer = asyncio.create_task(producer_queue.put("blocked"))
     await asyncio.sleep(0)
 
     producer_queue.close()
+    retained = await producer_queue.get()
     with pytest.raises(ControlQueueClosed):
         await producer
-    assert await producer_queue.get() == "existing"
     with pytest.raises(ControlQueueClosed):
         await producer_queue.get()
 
+    assert retained == "existing"
+
+
+@pytest.mark.asyncio
+async def test_control_queue_close_wakes_blocked_consumer() -> None:
     consumer_queue = BoundedControlQueue[str](capacity=1)
     consumer = asyncio.create_task(consumer_queue.get())
     await asyncio.sleep(0)
@@ -53,10 +58,13 @@ async def test_cancelled_awakened_producer_hands_capacity_to_next_producer() -> 
     second = asyncio.create_task(queue.put("retained"))
     await asyncio.sleep(0)
 
-    assert queue.get_nowait() == "existing"
+    existing = queue.get_nowait()
     first.cancel()
+    await second
+    retained = queue.get_nowait()
+
     with pytest.raises(asyncio.CancelledError):
         await first
-    await second
 
-    assert queue.get_nowait() == "retained"
+    assert existing == "existing"
+    assert retained == "retained"

@@ -52,9 +52,7 @@ from voicepatch.runtime.state import (
 def _active_state() -> SessionState:
     state = SessionState.initial(SessionId(uuid4()))
     connected = reduce_session(state, BackendConnected())
-    assert connected.accepted
     activated = reduce_session(connected.state, SessionActivated())
-    assert activated.accepted
     return activated.state
 
 

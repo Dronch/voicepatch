@@ -79,6 +79,11 @@ update the architecture decision with the owner before implementing it.
 
 Tests must be sufficient, not exhaustive.
 
+- Structure every test as Arrange, Act, Assert. Separate the phases with blank
+  lines and keep each phase cohesive. Use explicit `# Arrange`, `# Act`, and
+  `# Assert` comments only when the boundaries would otherwise be unclear; do
+  not add them mechanically to self-evident tests.
+
 Write tests when they protect at least one of the following:
 
 - a public contract or compatibility rule;

@@ -140,12 +140,11 @@ async def test_continuous_input_preserves_frame_order_for_vad_and_stt() -> None:
     running = asyncio.create_task(runtime.run())
     await runtime.wait_started()
     await _wait_until(lambda: stt.sessions[0].input_finished)
+    await runtime.request_shutdown()
+    await running
 
     assert vad.sessions[0].observed_frames == frames
     assert stt.sessions[0].written_frames == frames
-
-    await runtime.request_shutdown()
-    await running
 
 
 @pytest.mark.asyncio
@@ -158,14 +157,13 @@ async def test_isolated_overflow_marks_discontinuity_for_each_slow_consumer() ->
     running = asyncio.create_task(runtime.run())
     await runtime.wait_started()
     await _wait_until(lambda: stt.sessions[0].input_finished)
+    await runtime.request_shutdown()
+    await running
 
     assert [frame.sequence for frame in vad.sessions[0].observed_frames] == [1, 2]
     assert [frame.sequence for frame in stt.sessions[0].written_frames] == [1, 2]
     assert vad.sessions[0].observed_frames[0].discontinuity
     assert stt.sessions[0].written_frames[0].discontinuity
-
-    await runtime.request_shutdown()
-    await running
 
 
 @pytest.mark.asyncio
@@ -178,11 +176,10 @@ async def test_vad_gated_input_supplies_pre_roll_before_speech() -> None:
     running = asyncio.create_task(runtime.run())
     await runtime.wait_started()
     await _wait_until(lambda: stt.sessions[0].input_finished)
-
-    assert [frame.sequence for frame in stt.sessions[0].written_frames] == [3, 4]
-
     await runtime.request_shutdown()
     await running
+
+    assert [frame.sequence for frame in stt.sessions[0].written_frames] == [3, 4]
     assert [event.type for event in backend.sessions[0].sent_events] == [
         "session.started",
         "user.speech.started",

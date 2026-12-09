@@ -14,11 +14,15 @@ def test_deterministic_identifier_source_is_repeatable() -> None:
     first = DeterministicIdentifierSource(start=42)
     second = DeterministicIdentifierSource(start=42)
 
-    assert [_next_uuid(first), _next_uuid(first)] == [
+    first_values = [_next_uuid(first), _next_uuid(first)]
+    second_values = [
         _next_uuid(second),
         _next_uuid(second),
     ]
-    assert first.next_uuid().int == 44
+    next_value = first.next_uuid()
+
+    assert first_values == second_values
+    assert next_value.int == 44
 
 
 @pytest.mark.parametrize("start", [-1, 1 << 128])

@@ -172,14 +172,14 @@ async def test_partial_startup_failure_rolls_back_acquired_handles() -> None:
 
     with pytest.raises(SessionStartupError):
         await runtime.run()
+    with pytest.raises(SessionStartupError, match="ended before startup"):
+        await runtime.wait_started()
 
     assert fakes.backend.sessions[0].closed
     assert fakes.backend.sessions[0].close_count == 1
     assert fakes.transport.closed
     assert fakes.stt.sessions == []
     assert fakes.tts.sessions == []
-    with pytest.raises(SessionStartupError, match="ended before startup"):
-        await runtime.wait_started()
     assert _owned_task_names(context) == []
 
 
@@ -238,13 +238,13 @@ async def test_shutdown_deadline_cancels_blocked_close_and_continues_cleanup() -
     await runtime.wait_started()
     await runtime.request_shutdown()
     await close_gate.wait_until_entered()
-
-    assert fakes.clock.pending_waiter_count == 1
+    pending_before_deadline = fakes.clock.pending_waiter_count
     fakes.clock.advance_ns(_config().shutdown_timeout_ms * 1_000_000)
 
     with pytest.raises(DeadlineExceeded):
         await running
 
+    assert pending_before_deadline == 1
     assert not fakes.tts.sessions[0].closed
     assert fakes.stt.sessions[0].closed
     assert fakes.vad.sessions[0].closed
