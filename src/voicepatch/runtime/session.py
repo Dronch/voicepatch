@@ -7,7 +7,10 @@ from typing import Any
 
 from voicepatch.contracts import (
     BackendEvent,
+    ErrorCode,
+    ErrorId,
     ErrorInfo,
+    ErrorScope,
     EventId,
     NegotiatedCapabilities,
     SessionClosedEvent,
@@ -31,6 +34,7 @@ from voicepatch.ports import (
     VADSession,
 )
 
+from .audio_input import AudioInputFailure, InboundAudioDataPlane
 from .config import SessionRuntimeConfig
 from .control_queue import BoundedControlQueue, ControlQueueFull
 from .reducer import (
@@ -232,18 +236,57 @@ class SessionRuntime:
         return _SessionHandles(backend=backend, vad=vad, stt=stt, tts=tts)
 
     async def _run_session_tasks(self) -> None:
+        handles = self._require_handles()
+        audio_input = InboundAudioDataPlane(
+            self._dependencies.transport,
+            handles.vad,
+            handles.stt,
+            self._config,
+            self._dependencies.clock,
+            self._report_audio_input_failure,
+        )
         try:
             async with asyncio.TaskGroup() as task_group:
-                task_group.create_task(
+                control = task_group.create_task(
                     self._run_control_actor(),
                     name=f"voicepatch:{self._context.session_id}:control",
                 )
-                task_group.create_task(
+                effects = task_group.create_task(
                     self._run_effect_executor(),
                     name=f"voicepatch:{self._context.session_id}:effects",
                 )
+                reader = task_group.create_task(
+                    audio_input.read_transport(),
+                    name=f"voicepatch:{self._context.session_id}:audio-reader",
+                )
+                vad = task_group.create_task(
+                    audio_input.process_vad(),
+                    name=f"voicepatch:{self._context.session_id}:vad",
+                )
+                stt = task_group.create_task(
+                    audio_input.process_stt(),
+                    name=f"voicepatch:{self._context.session_id}:stt",
+                )
+                await control
+                reader.cancel()
+                await _cancel_and_wait(reader)
+                await vad
+                await stt
+                await effects
         except* Exception as errors:
             raise SessionRuntimeError("session task failed") from errors
+
+    async def _report_audio_input_failure(self, failure: AudioInputFailure) -> None:
+        error = ErrorInfo(
+            error_id=ErrorId(self._dependencies.identifiers.next_uuid()),
+            code=failure.code,
+            message=failure.message,
+            scope=ErrorScope.SESSION,
+            retryable=failure.code is ErrorCode.UNAVAILABLE,
+        )
+        await self._control_queue.put(
+            _ShutdownRequested(SessionTerminated(outcome=SessionOutcome.FAILED, error=error))
+        )
 
     async def _run_control_actor(self) -> None:
         self._apply(BackendConnected())
