@@ -1,7 +1,7 @@
 from collections.abc import AsyncIterator
 from typing import Protocol
 
-from voicepatch.contracts import AudioFrame, CapabilityMap, SessionContext
+from voicepatch.contracts import AudioFrame, CapabilityMap, SessionContext, TTSRequest
 
 
 class TTSGeneration(Protocol):
@@ -12,23 +12,23 @@ class TTSGeneration(Protocol):
     async def aclose(self) -> None: ...
 
 
-class TTSSession[RequestT](Protocol):
+class TTSSession(Protocol):
     async def start_generation(
         self,
-        request: RequestT,
+        request: TTSRequest,
     ) -> TTSGeneration: ...
 
     async def aclose(self) -> None: ...
 
 
-class TTSProvider[RequestT](Protocol):
+class TTSProvider(Protocol):
     @property
     def capabilities(self) -> CapabilityMap: ...
 
     async def open_session(
         self,
         context: SessionContext,
-    ) -> TTSSession[RequestT]: ...
+    ) -> TTSSession: ...
 
 
 __all__ = ("TTSGeneration", "TTSProvider", "TTSSession")

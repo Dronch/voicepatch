@@ -1,0 +1,306 @@
+{
+  "$defs": {
+    "ContentFormat": {
+      "enum": [
+        "plain_text",
+        "ssml",
+        "audio_tags"
+      ],
+      "title": "ContentFormat",
+      "type": "string"
+    },
+    "GenerationCancelCommand": {
+      "additionalProperties": false,
+      "properties": {
+        "generation_id": {
+          "format": "uuid",
+          "title": "Generation Id",
+          "type": "string"
+        },
+        "message_id": {
+          "format": "uuid",
+          "title": "Message Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "generation.cancel",
+          "default": "generation.cancel",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id",
+        "session_id",
+        "turn_id",
+        "generation_id"
+      ],
+      "title": "GenerationCancelCommand",
+      "type": "object"
+    },
+    "GenerationFinishCommand": {
+      "additionalProperties": false,
+      "properties": {
+        "generation_id": {
+          "format": "uuid",
+          "title": "Generation Id",
+          "type": "string"
+        },
+        "message_id": {
+          "format": "uuid",
+          "title": "Message Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "generation.finish",
+          "default": "generation.finish",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id",
+        "session_id",
+        "turn_id",
+        "generation_id"
+      ],
+      "title": "GenerationFinishCommand",
+      "type": "object"
+    },
+    "GenerationSegmentCommand": {
+      "additionalProperties": false,
+      "properties": {
+        "generation_id": {
+          "format": "uuid",
+          "title": "Generation Id",
+          "type": "string"
+        },
+        "message_id": {
+          "format": "uuid",
+          "title": "Message Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "segment": {
+          "$ref": "#/$defs/SpeechSegment"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "generation.segment",
+          "default": "generation.segment",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id",
+        "session_id",
+        "turn_id",
+        "generation_id",
+        "segment"
+      ],
+      "title": "GenerationSegmentCommand",
+      "type": "object"
+    },
+    "GenerationStartCommand": {
+      "additionalProperties": false,
+      "properties": {
+        "generation_id": {
+          "format": "uuid",
+          "title": "Generation Id",
+          "type": "string"
+        },
+        "message_id": {
+          "format": "uuid",
+          "title": "Message Id",
+          "type": "string"
+        },
+        "replaces_generation_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Replaces Generation Id"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "generation.start",
+          "default": "generation.start",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id",
+        "session_id",
+        "turn_id",
+        "generation_id"
+      ],
+      "title": "GenerationStartCommand",
+      "type": "object"
+    },
+    "SegmentPurpose": {
+      "enum": [
+        "response",
+        "backchannel",
+        "system_prompt"
+      ],
+      "title": "SegmentPurpose",
+      "type": "string"
+    },
+    "SpeechSegment": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "title": "Content",
+          "type": "string"
+        },
+        "format": {
+          "$ref": "#/$defs/ContentFormat"
+        },
+        "index": {
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "interruptible": {
+          "default": true,
+          "title": "Interruptible",
+          "type": "boolean"
+        },
+        "language": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Language"
+        },
+        "purpose": {
+          "$ref": "#/$defs/SegmentPurpose",
+          "default": "response"
+        },
+        "segment_id": {
+          "format": "uuid",
+          "title": "Segment Id",
+          "type": "string"
+        },
+        "voice_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Voice Id"
+        }
+      },
+      "required": [
+        "segment_id",
+        "index",
+        "content",
+        "format"
+      ],
+      "title": "SpeechSegment",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "discriminator": {
+    "mapping": {
+      "generation.cancel": "#/$defs/GenerationCancelCommand",
+      "generation.finish": "#/$defs/GenerationFinishCommand",
+      "generation.segment": "#/$defs/GenerationSegmentCommand",
+      "generation.start": "#/$defs/GenerationStartCommand"
+    },
+    "propertyName": "type"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/GenerationStartCommand"
+    },
+    {
+      "$ref": "#/$defs/GenerationSegmentCommand"
+    },
+    {
+      "$ref": "#/$defs/GenerationFinishCommand"
+    },
+    {
+      "$ref": "#/$defs/GenerationCancelCommand"
+    }
+  ]
+}

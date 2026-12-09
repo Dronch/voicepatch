@@ -1,0 +1,727 @@
+{
+  "$defs": {
+    "ErrorCode": {
+      "enum": [
+        "invalid_argument",
+        "protocol_error",
+        "unsupported_capability",
+        "unauthenticated",
+        "permission_denied",
+        "not_found",
+        "conflict",
+        "failed_precondition",
+        "resource_exhausted",
+        "deadline_exceeded",
+        "unavailable",
+        "cancelled",
+        "internal"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    },
+    "ErrorInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "details": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Details",
+          "type": "object"
+        },
+        "error_id": {
+          "format": "uuid",
+          "title": "Error Id",
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "retry_after_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retry After Ms"
+        },
+        "retryable": {
+          "title": "Retryable",
+          "type": "boolean"
+        },
+        "scope": {
+          "$ref": "#/$defs/ErrorScope"
+        }
+      },
+      "required": [
+        "error_id",
+        "code",
+        "message",
+        "scope",
+        "retryable"
+      ],
+      "title": "ErrorInfo",
+      "type": "object"
+    },
+    "ErrorScope": {
+      "enum": [
+        "message",
+        "generation",
+        "session",
+        "connection"
+      ],
+      "title": "ErrorScope",
+      "type": "string"
+    },
+    "GenerationOutcome": {
+      "enum": [
+        "completed",
+        "cancelled",
+        "failed",
+        "replaced"
+      ],
+      "title": "GenerationOutcome",
+      "type": "string"
+    },
+    "GenerationOutcomeEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "generation_id": {
+          "format": "uuid",
+          "title": "Generation Id",
+          "type": "string"
+        },
+        "occurred_at_ns": {
+          "minimum": 0,
+          "title": "Occurred At Ns",
+          "type": "integer"
+        },
+        "outcome": {
+          "$ref": "#/$defs/GenerationOutcome"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "generation.outcome",
+          "default": "generation.outcome",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "occurred_at_ns",
+        "turn_id",
+        "generation_id",
+        "outcome"
+      ],
+      "title": "GenerationOutcomeEvent",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "PlaybackAccuracy": {
+      "enum": [
+        "exact_transport_ack",
+        "estimated_playhead",
+        "segment_boundary",
+        "unknown"
+      ],
+      "title": "PlaybackAccuracy",
+      "type": "string"
+    },
+    "PlaybackOutcome": {
+      "enum": [
+        "completed",
+        "interrupted",
+        "failed"
+      ],
+      "title": "PlaybackOutcome",
+      "type": "string"
+    },
+    "PlaybackOutcomeEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "accuracy": {
+          "$ref": "#/$defs/PlaybackAccuracy",
+          "default": "unknown"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "generation_id": {
+          "format": "uuid",
+          "title": "Generation Id",
+          "type": "string"
+        },
+        "occurred_at_ns": {
+          "minimum": 0,
+          "title": "Occurred At Ns",
+          "type": "integer"
+        },
+        "outcome": {
+          "$ref": "#/$defs/PlaybackOutcome"
+        },
+        "played_content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Played Content"
+        },
+        "played_sample_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Played Sample Count",
+          "type": "integer"
+        },
+        "played_segment_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Played Segment Id"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "playback.outcome",
+          "default": "playback.outcome",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "occurred_at_ns",
+        "turn_id",
+        "generation_id",
+        "outcome"
+      ],
+      "title": "PlaybackOutcomeEvent",
+      "type": "object"
+    },
+    "SessionClosedEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at_ns": {
+          "minimum": 0,
+          "title": "Occurred At Ns",
+          "type": "integer"
+        },
+        "outcome": {
+          "$ref": "#/$defs/SessionOutcome"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "session.closed",
+          "default": "session.closed",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "occurred_at_ns",
+        "outcome"
+      ],
+      "title": "SessionClosedEvent",
+      "type": "object"
+    },
+    "SessionOutcome": {
+      "enum": [
+        "completed",
+        "cancelled",
+        "failed"
+      ],
+      "title": "SessionOutcome",
+      "type": "string"
+    },
+    "SessionStartedEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at_ns": {
+          "minimum": 0,
+          "title": "Occurred At Ns",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "session.started",
+          "default": "session.started",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "occurred_at_ns"
+      ],
+      "title": "SessionStartedEvent",
+      "type": "object"
+    },
+    "UserSpeechPausedEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at_ns": {
+          "minimum": 0,
+          "title": "Occurred At Ns",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "user.speech.paused",
+          "default": "user.speech.paused",
+          "title": "Type",
+          "type": "string"
+        },
+        "utterance_id": {
+          "format": "uuid",
+          "title": "Utterance Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "occurred_at_ns",
+        "utterance_id"
+      ],
+      "title": "UserSpeechPausedEvent",
+      "type": "object"
+    },
+    "UserSpeechResumedEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at_ns": {
+          "minimum": 0,
+          "title": "Occurred At Ns",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "user.speech.resumed",
+          "default": "user.speech.resumed",
+          "title": "Type",
+          "type": "string"
+        },
+        "utterance_id": {
+          "format": "uuid",
+          "title": "Utterance Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "occurred_at_ns",
+        "utterance_id"
+      ],
+      "title": "UserSpeechResumedEvent",
+      "type": "object"
+    },
+    "UserSpeechStartedEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at_ns": {
+          "minimum": 0,
+          "title": "Occurred At Ns",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "user.speech.started",
+          "default": "user.speech.started",
+          "title": "Type",
+          "type": "string"
+        },
+        "utterance_id": {
+          "format": "uuid",
+          "title": "Utterance Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "occurred_at_ns",
+        "utterance_id"
+      ],
+      "title": "UserSpeechStartedEvent",
+      "type": "object"
+    },
+    "UserTranscriptPartialEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "language": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Language"
+        },
+        "occurred_at_ns": {
+          "minimum": 0,
+          "title": "Occurred At Ns",
+          "type": "integer"
+        },
+        "revision": {
+          "minimum": 0,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "stability": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stability"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "user.transcript.partial",
+          "default": "user.transcript.partial",
+          "title": "Type",
+          "type": "string"
+        },
+        "utterance_id": {
+          "format": "uuid",
+          "title": "Utterance Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "occurred_at_ns",
+        "utterance_id",
+        "text",
+        "revision"
+      ],
+      "title": "UserTranscriptPartialEvent",
+      "type": "object"
+    },
+    "UserUtteranceCommittedEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "final_revision": {
+          "minimum": 0,
+          "title": "Final Revision",
+          "type": "integer"
+        },
+        "language": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Language"
+        },
+        "occurred_at_ns": {
+          "minimum": 0,
+          "title": "Occurred At Ns",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "speech_ended_at_ns": {
+          "minimum": 0,
+          "title": "Speech Ended At Ns",
+          "type": "integer"
+        },
+        "speech_started_at_ns": {
+          "minimum": 0,
+          "title": "Speech Started At Ns",
+          "type": "integer"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "user.utterance.committed",
+          "default": "user.utterance.committed",
+          "title": "Type",
+          "type": "string"
+        },
+        "utterance_id": {
+          "format": "uuid",
+          "title": "Utterance Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "occurred_at_ns",
+        "utterance_id",
+        "text",
+        "final_revision",
+        "speech_started_at_ns",
+        "speech_ended_at_ns"
+      ],
+      "title": "UserUtteranceCommittedEvent",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "discriminator": {
+    "mapping": {
+      "generation.outcome": "#/$defs/GenerationOutcomeEvent",
+      "playback.outcome": "#/$defs/PlaybackOutcomeEvent",
+      "session.closed": "#/$defs/SessionClosedEvent",
+      "session.started": "#/$defs/SessionStartedEvent",
+      "user.speech.paused": "#/$defs/UserSpeechPausedEvent",
+      "user.speech.resumed": "#/$defs/UserSpeechResumedEvent",
+      "user.speech.started": "#/$defs/UserSpeechStartedEvent",
+      "user.transcript.partial": "#/$defs/UserTranscriptPartialEvent",
+      "user.utterance.committed": "#/$defs/UserUtteranceCommittedEvent"
+    },
+    "propertyName": "type"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/SessionStartedEvent"
+    },
+    {
+      "$ref": "#/$defs/SessionClosedEvent"
+    },
+    {
+      "$ref": "#/$defs/UserSpeechStartedEvent"
+    },
+    {
+      "$ref": "#/$defs/UserSpeechPausedEvent"
+    },
+    {
+      "$ref": "#/$defs/UserSpeechResumedEvent"
+    },
+    {
+      "$ref": "#/$defs/UserTranscriptPartialEvent"
+    },
+    {
+      "$ref": "#/$defs/UserUtteranceCommittedEvent"
+    },
+    {
+      "$ref": "#/$defs/GenerationOutcomeEvent"
+    },
+    {
+      "$ref": "#/$defs/PlaybackOutcomeEvent"
+    }
+  ]
+}

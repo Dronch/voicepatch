@@ -1,0 +1,149 @@
+{
+  "$defs": {
+    "CommandStatus": {
+      "enum": [
+        "accepted",
+        "rejected"
+      ],
+      "title": "CommandStatus",
+      "type": "string"
+    },
+    "ErrorCode": {
+      "enum": [
+        "invalid_argument",
+        "protocol_error",
+        "unsupported_capability",
+        "unauthenticated",
+        "permission_denied",
+        "not_found",
+        "conflict",
+        "failed_precondition",
+        "resource_exhausted",
+        "deadline_exceeded",
+        "unavailable",
+        "cancelled",
+        "internal"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    },
+    "ErrorInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "details": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Details",
+          "type": "object"
+        },
+        "error_id": {
+          "format": "uuid",
+          "title": "Error Id",
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "retry_after_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retry After Ms"
+        },
+        "retryable": {
+          "title": "Retryable",
+          "type": "boolean"
+        },
+        "scope": {
+          "$ref": "#/$defs/ErrorScope"
+        }
+      },
+      "required": [
+        "error_id",
+        "code",
+        "message",
+        "scope",
+        "retryable"
+      ],
+      "title": "ErrorInfo",
+      "type": "object"
+    },
+    "ErrorScope": {
+      "enum": [
+        "message",
+        "generation",
+        "session",
+        "connection"
+      ],
+      "title": "ErrorScope",
+      "type": "string"
+    },
+    "JsonValue": {}
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "error": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ErrorInfo"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "message_id": {
+      "format": "uuid",
+      "title": "Message Id",
+      "type": "string"
+    },
+    "resolved_at_ns": {
+      "minimum": 0,
+      "title": "Resolved At Ns",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "session_id": {
+      "format": "uuid",
+      "title": "Session Id",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/CommandStatus"
+    },
+    "type": {
+      "const": "command.result",
+      "default": "command.result",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "message_id",
+    "session_id",
+    "resolved_at_ns",
+    "status"
+  ],
+  "title": "CommandResult",
+  "type": "object"
+}

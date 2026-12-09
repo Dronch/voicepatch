@@ -2,21 +2,23 @@ from collections.abc import AsyncIterator
 from typing import Protocol
 
 from voicepatch.contracts import (
+    BackendCommand,
+    BackendEvent,
     CapabilityMap,
     NegotiatedCapabilities,
     SessionContext,
 )
 
 
-class BackendSession[EventT, CommandT](Protocol):
-    async def send_event(self, event: EventT) -> None: ...
+class BackendSession(Protocol):
+    async def send_event(self, event: BackendEvent) -> None: ...
 
-    def commands(self) -> AsyncIterator[CommandT]: ...
+    def commands(self) -> AsyncIterator[BackendCommand]: ...
 
     async def aclose(self) -> None: ...
 
 
-class BackendProvider[EventT, CommandT](Protocol):
+class BackendProvider(Protocol):
     @property
     def capabilities(self) -> CapabilityMap: ...
 
@@ -24,7 +26,7 @@ class BackendProvider[EventT, CommandT](Protocol):
         self,
         context: SessionContext,
         capabilities: NegotiatedCapabilities,
-    ) -> BackendSession[EventT, CommandT]: ...
+    ) -> BackendSession: ...
 
 
 __all__ = ("BackendProvider", "BackendSession")

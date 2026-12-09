@@ -1,26 +1,35 @@
 import argparse
 import json
 from pathlib import Path
+from typing import Any
 
-from pydantic import BaseModel
+from pydantic import TypeAdapter
 
 from voicepatch.contracts import (
+    BackendCommand,
+    BackendEvent,
     CapabilityRequest,
+    CommandResult,
     ErrorInfo,
     NegotiatedCapabilities,
     SessionContext,
     SessionPrincipal,
+    SpeechSegment,
 )
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_DIRECTORY = REPOSITORY_ROOT / "schemas" / "json" / "v1"
 SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
-SCHEMA_MODELS: dict[str, type[BaseModel]] = {
+SCHEMA_TYPES: dict[str, Any] = {
+    "backend-command.schema.json": BackendCommand,
+    "backend-event.schema.json": BackendEvent,
     "capability-request.schema.json": CapabilityRequest,
+    "command-result.schema.json": CommandResult,
     "error-info.schema.json": ErrorInfo,
     "negotiated-capabilities.schema.json": NegotiatedCapabilities,
     "session-context.schema.json": SessionContext,
     "session-principal.schema.json": SessionPrincipal,
+    "speech-segment.schema.json": SpeechSegment,
 }
 
 
@@ -29,7 +38,10 @@ def main() -> int:
     parser.add_argument("--check", action="store_true")
     arguments = parser.parse_args()
 
-    schemas = {filename: _render_schema(model) for filename, model in sorted(SCHEMA_MODELS.items())}
+    schemas = {
+        filename: _render_schema(schema_type)
+        for filename, schema_type in sorted(SCHEMA_TYPES.items())
+    }
     if arguments.check:
         return _check_schemas(schemas)
 
@@ -37,8 +49,8 @@ def main() -> int:
     return 0
 
 
-def _render_schema(model: type[BaseModel]) -> str:
-    schema = model.model_json_schema(mode="validation")
+def _render_schema(schema_type: Any) -> str:
+    schema = TypeAdapter(schema_type).json_schema(mode="validation")
     schema["$schema"] = SCHEMA_DIALECT
     return f"{json.dumps(schema, indent=2, sort_keys=True)}\n"
 

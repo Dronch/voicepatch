@@ -1,0 +1,84 @@
+{
+  "$defs": {
+    "ContentFormat": {
+      "enum": [
+        "plain_text",
+        "ssml",
+        "audio_tags"
+      ],
+      "title": "ContentFormat",
+      "type": "string"
+    },
+    "SegmentPurpose": {
+      "enum": [
+        "response",
+        "backchannel",
+        "system_prompt"
+      ],
+      "title": "SegmentPurpose",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "content": {
+      "title": "Content",
+      "type": "string"
+    },
+    "format": {
+      "$ref": "#/$defs/ContentFormat"
+    },
+    "index": {
+      "minimum": 0,
+      "title": "Index",
+      "type": "integer"
+    },
+    "interruptible": {
+      "default": true,
+      "title": "Interruptible",
+      "type": "boolean"
+    },
+    "language": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Language"
+    },
+    "purpose": {
+      "$ref": "#/$defs/SegmentPurpose",
+      "default": "response"
+    },
+    "segment_id": {
+      "format": "uuid",
+      "title": "Segment Id",
+      "type": "string"
+    },
+    "voice_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Voice Id"
+    }
+  },
+  "required": [
+    "segment_id",
+    "index",
+    "content",
+    "format"
+  ],
+  "title": "SpeechSegment",
+  "type": "object"
+}
