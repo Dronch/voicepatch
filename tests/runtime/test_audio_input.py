@@ -23,6 +23,8 @@ from voicepatch.contracts import (
     SpeechObservation,
 )
 from voicepatch.testing import (
+    AsyncGate,
+    AsyncOperationScenario,
     AsyncStreamScenario,
     DeterministicIdentifierSource,
     FakeBackendProvider,
@@ -87,6 +89,8 @@ def _runtime(
     frames: list[AudioFrame],
     probabilities: list[float],
     config: SessionRuntimeConfig,
+    *,
+    stream_end: AsyncOperationScenario | None = None,
 ) -> tuple[SessionRuntime, FakeBackendProvider, FakeVADProvider, FakeSTTProvider]:
     context = _context()
     backend = FakeBackendProvider()
@@ -103,7 +107,7 @@ def _runtime(
         NegotiatedCapabilities(),
         config,
         SessionRuntimeDependencies(
-            transport=FakeMediaTransport(AsyncStreamScenario(frames)),
+            transport=FakeMediaTransport(AsyncStreamScenario(frames, end=stream_end)),
             backend_provider=backend,
             vad_provider=vad,
             stt_provider=stt,
@@ -166,19 +170,49 @@ async def test_isolated_overflow_marks_discontinuity_for_each_slow_consumer() ->
 
 @pytest.mark.asyncio
 async def test_vad_gated_input_supplies_pre_roll_before_speech() -> None:
-    runtime, _, _, stt = _runtime(
-        [_frame(sequence) for sequence in range(3)],
-        [0.1, 0.2, 0.9],
+    runtime, backend, _, stt = _runtime(
+        [_frame(sequence) for sequence in range(5)],
+        [0.1, 0.9, 0.9, 0.9, 0.9],
         _config(STTInputMode.VAD_GATED),
     )
     running = asyncio.create_task(runtime.run())
     await runtime.wait_started()
     await _wait_until(lambda: stt.sessions[0].input_finished)
 
-    assert [frame.sequence for frame in stt.sessions[0].written_frames] == [1, 2]
+    assert [frame.sequence for frame in stt.sessions[0].written_frames] == [3, 4]
 
     await runtime.request_shutdown()
     await running
+    assert [event.type for event in backend.sessions[0].sent_events] == [
+        "session.started",
+        "user.speech.started",
+        "session.closed",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_finishes_confirmed_speech_and_cancels_live_media_input() -> None:
+    stream_gate = AsyncGate()
+    runtime, backend, _, _ = _runtime(
+        [_frame(sequence) for sequence in range(4)],
+        [0.9] * 4,
+        _config(STTInputMode.VAD_GATED),
+        stream_end=AsyncOperationScenario(gate=stream_gate),
+    )
+    running = asyncio.create_task(runtime.run())
+    await runtime.wait_started()
+    await stream_gate.wait_until_entered()
+    await _wait_until(
+        lambda: any(
+            event.type == "user.speech.started" for event in backend.sessions[0].sent_events
+        )
+    )
+
+    await runtime.request_shutdown()
+    state = await running
+
+    assert state.user_speech.utterance_id is None
+    assert backend.sessions[0].sent_events[-1].type == "session.closed"
 
 
 @pytest.mark.asyncio

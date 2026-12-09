@@ -17,6 +17,9 @@ from voicepatch.contracts import (
     SessionContext,
     SessionOutcome,
     SessionStartedEvent,
+    UserSpeechPausedEvent,
+    UserSpeechResumedEvent,
+    UserSpeechStartedEvent,
 )
 from voicepatch.ports import (
     BackendProvider,
@@ -33,6 +36,22 @@ from voicepatch.ports import (
     VADProvider,
     VADSession,
 )
+from voicepatch.turntaking import (
+    SpeechPaused as TurnSpeechPaused,
+)
+from voicepatch.turntaking import (
+    SpeechResumed as TurnSpeechResumed,
+)
+from voicepatch.turntaking import (
+    SpeechStarted as TurnSpeechStarted,
+)
+from voicepatch.turntaking import (
+    TurnEvent,
+    TurnManager,
+)
+from voicepatch.turntaking import (
+    UtteranceCommitted as TurnUtteranceCommitted,
+)
 
 from .audio_input import AudioInputFailure, InboundAudioDataPlane
 from .config import SessionRuntimeConfig
@@ -41,11 +60,19 @@ from .reducer import (
     BackendConnected,
     EmitSessionClosed,
     EmitSessionStarted,
+    EmitSpeechPaused,
+    EmitSpeechResumed,
+    EmitSpeechStarted,
+    EmitUtteranceCommitted,
     ReducerEffect,
     ReducerInput,
     SessionActivated,
     SessionDrainRequested,
     SessionTerminated,
+    SpeechPaused,
+    SpeechResumed,
+    SpeechStarted,
+    UtteranceCommitted,
     reduce_session,
 )
 from .state import OutputPhase, SessionLifecycle, SessionState, UserSpeechPhase
@@ -90,11 +117,18 @@ class _EffectFailed:
 
 
 @dataclass(frozen=True, slots=True)
+class _TurnEventReceived:
+    event: TurnEvent
+
+
+@dataclass(frozen=True, slots=True)
 class _StopEffects:
     pass
 
 
-type _ControlMessage = ReducerInput | _ShutdownRequested | _EffectSucceeded | _EffectFailed
+type _ControlMessage = (
+    ReducerInput | _ShutdownRequested | _EffectSucceeded | _EffectFailed | _TurnEventReceived
+)
 type _EffectMessage = ReducerEffect | _StopEffects
 
 
@@ -128,6 +162,7 @@ class SessionRuntime:
         self._handles: _SessionHandles | None = None
         self._pending_shutdown: SessionTerminated | None = None
         self._started = asyncio.Event()
+        self._draining = asyncio.Event()
         self._finished = asyncio.Event()
         self._run_called = False
         self._running = False
@@ -237,13 +272,26 @@ class SessionRuntime:
 
     async def _run_session_tasks(self) -> None:
         handles = self._require_handles()
+        turn_manager = TurnManager(
+            self._config.input_audio_format,
+            self._dependencies.identifiers,
+            start_threshold=self._config.vad_start_threshold,
+            end_threshold=self._config.vad_end_threshold,
+            start_confirmation_ms=self._config.speech_start_confirmation_ms,
+            pause_notification_ms=self._config.pause_notification_ms,
+            utterance_endpoint_ms=self._config.utterance_endpoint_ms,
+            pre_roll_ms=self._config.pre_roll_ms,
+        )
         audio_input = InboundAudioDataPlane(
             self._dependencies.transport,
             handles.vad,
             handles.stt,
             self._config,
             self._dependencies.clock,
+            turn_manager,
             self._report_audio_input_failure,
+            self._report_turn_event,
+            lambda: self._state.output.phase is not OutputPhase.IDLE,
         )
         try:
             async with asyncio.TaskGroup() as task_group:
@@ -267,12 +315,25 @@ class SessionRuntime:
                     audio_input.process_stt(),
                     name=f"voicepatch:{self._context.session_id}:stt",
                 )
-                await control
+                draining = task_group.create_task(
+                    self._draining.wait(),
+                    name=f"voicepatch:{self._context.session_id}:draining",
+                )
+                await asyncio.wait(
+                    (control, draining),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                await _cancel_and_wait(draining)
                 reader.cancel()
                 await _cancel_and_wait(reader)
-                await vad
-                await stt
-                await effects
+                await run_with_deadline(
+                    asyncio.gather(vad, stt, control, effects),
+                    clock=self._dependencies.clock,
+                    deadline=Deadline.after(
+                        self._dependencies.clock,
+                        self._config.shutdown_timeout_ms * 1_000_000,
+                    ),
+                )
         except* Exception as errors:
             raise SessionRuntimeError("session task failed") from errors
 
@@ -288,6 +349,9 @@ class SessionRuntime:
             _ShutdownRequested(SessionTerminated(outcome=SessionOutcome.FAILED, error=error))
         )
 
+    async def _report_turn_event(self, event: TurnEvent) -> None:
+        await self._control_queue.put(_TurnEventReceived(event))
+
     async def _run_control_actor(self) -> None:
         self._apply(BackendConnected())
         self._apply(SessionActivated())
@@ -302,10 +366,15 @@ class SessionRuntime:
                     self._enqueue_effect(_StopEffects())
                     return
                 continue
+            if isinstance(message, _TurnEventReceived):
+                self._apply_turn_event(message.event)
+                self._maybe_terminate()
+                continue
             if isinstance(message, _ShutdownRequested):
                 self._pending_shutdown = message.termination
                 if self._state.lifecycle is SessionLifecycle.ACTIVE:
                     self._apply(SessionDrainRequested())
+                    self._draining.set()
                 self._maybe_terminate()
                 continue
             self._apply(message)
@@ -340,10 +409,48 @@ class SessionRuntime:
                 outcome=effect.outcome,
                 error=effect.error,
             )
+        elif isinstance(effect, EmitSpeechStarted):
+            event = UserSpeechStartedEvent(
+                event_id=EventId(self._dependencies.identifiers.next_uuid()),
+                session_id=self._context.session_id,
+                occurred_at_ns=self._dependencies.clock.monotonic_ns(),
+                utterance_id=effect.utterance_id,
+            )
+        elif isinstance(effect, EmitSpeechPaused):
+            event = UserSpeechPausedEvent(
+                event_id=EventId(self._dependencies.identifiers.next_uuid()),
+                session_id=self._context.session_id,
+                occurred_at_ns=self._dependencies.clock.monotonic_ns(),
+                utterance_id=effect.utterance_id,
+            )
+        elif isinstance(effect, EmitSpeechResumed):
+            event = UserSpeechResumedEvent(
+                event_id=EventId(self._dependencies.identifiers.next_uuid()),
+                session_id=self._context.session_id,
+                occurred_at_ns=self._dependencies.clock.monotonic_ns(),
+                utterance_id=effect.utterance_id,
+            )
+        elif isinstance(effect, EmitUtteranceCommitted):
+            return
         else:
             raise SessionEffectError(f"unsupported session effect: {type(effect).__name__}")
         await handles.backend.send_event(event)
         await self._dependencies.event_journal.append(event)
+
+    def _apply_turn_event(self, event: TurnEvent) -> None:
+        if (
+            self._state.lifecycle is SessionLifecycle.DRAINING
+            and self._state.user_speech.phase is UserSpeechPhase.IDLE
+        ):
+            return
+        if isinstance(event, TurnSpeechStarted):
+            self._apply(SpeechStarted(event.utterance_id))
+        elif isinstance(event, TurnSpeechPaused):
+            self._apply(SpeechPaused(event.utterance_id))
+        elif isinstance(event, TurnSpeechResumed):
+            self._apply(SpeechResumed(event.utterance_id))
+        elif isinstance(event, TurnUtteranceCommitted):
+            self._apply(UtteranceCommitted(event.utterance_id))
 
     def _apply(self, input: ReducerInput) -> None:
         result = reduce_session(self._state, input)

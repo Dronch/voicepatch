@@ -3,12 +3,12 @@ from dataclasses import dataclass
 
 from voicepatch.audio import (
     AudioFrameTooLarge,
-    AudioPreRollBuffer,
     AudioQueueClosed,
     InboundAudioQueue,
 )
 from voicepatch.contracts import AudioFrame, ErrorCode
 from voicepatch.ports import Clock, MediaTransport, STTSession, VADSession
+from voicepatch.turntaking import TurnEvent, TurnManager
 
 from .config import SessionRuntimeConfig, STTInputMode
 from .timing import Deadline, run_with_deadline
@@ -28,14 +28,20 @@ class InboundAudioDataPlane:
         stt: STTSession,
         config: SessionRuntimeConfig,
         clock: Clock,
+        turn_manager: TurnManager,
         report_failure: Callable[[AudioInputFailure], Awaitable[None]],
+        report_turn_event: Callable[[TurnEvent], Awaitable[None]],
+        output_active: Callable[[], bool],
     ) -> None:
         self._transport = transport
         self._vad = vad
         self._stt = stt
         self._config = config
         self._clock = clock
+        self._turn_manager = turn_manager
         self._report_failure = report_failure
+        self._report_turn_event = report_turn_event
+        self._output_active = output_active
         self._vad_queue = InboundAudioQueue(
             config.input_audio_format,
             config.inbound_audio_queue_capacity_ms,
@@ -44,15 +50,10 @@ class InboundAudioDataPlane:
             config.input_audio_format,
             config.inbound_audio_queue_capacity_ms,
         )
-        self._pre_roll = AudioPreRollBuffer(
-            config.input_audio_format,
-            config.pre_roll_ms,
-        )
         self._overflow_counts = {"vad": 0, "stt": 0}
         self._last_sequence: int | None = None
         self._last_timestamp_ns: int | None = None
         self._failed = False
-        self._speech_active = False
 
     async def read_transport(self) -> None:
         try:
@@ -87,13 +88,22 @@ class InboundAudioDataPlane:
             while True:
                 frame = await self._vad_queue.get()
                 observation = await self._run_operation(self._vad.observe(frame))
+                decision = self._turn_manager.observe(
+                    frame,
+                    observation,
+                    output_active=self._output_active(),
+                )
+                for event in decision.events:
+                    await self._report_turn_event(event)
                 if self._config.stt_input_mode is STTInputMode.VAD_GATED:
-                    failure = self._route_gated_stt(frame, observation.speech_probability)
+                    failure = self._route_stt(decision.stt_frames)
                     if failure is not None:
                         await self._fail(failure)
                         return
         except AudioQueueClosed:
-            return
+            decision = self._turn_manager.finish()
+            for event in decision.events:
+                await self._report_turn_event(event)
         finally:
             if self._config.stt_input_mode is STTInputMode.VAD_GATED:
                 self._stt_queue.close()
@@ -106,35 +116,12 @@ class InboundAudioDataPlane:
         except AudioQueueClosed:
             await self._run_operation(self._stt.finish_input())
 
-    def _route_gated_stt(
-        self,
-        frame: AudioFrame,
-        speech_probability: float,
-    ) -> AudioInputFailure | None:
-        if not self._speech_active:
-            try:
-                self._pre_roll.append(frame)
-            except AudioFrameTooLarge:
-                self._pre_roll.clear()
-                if speech_probability < self._config.vad_start_threshold:
-                    return None
-                self._speech_active = True
-                return self._put(self._stt_queue, "stt", frame)
-            if speech_probability < self._config.vad_start_threshold:
-                return None
-            self._speech_active = True
-            for retained in self._pre_roll.frames():
-                failure = self._put(self._stt_queue, "stt", retained)
-                if failure is not None:
-                    return failure
-            self._pre_roll.clear()
-            return None
-
-        failure = self._put(self._stt_queue, "stt", frame)
-        if speech_probability <= self._config.vad_end_threshold:
-            self._speech_active = False
-            self._pre_roll.clear()
-        return failure
+    def _route_stt(self, frames: tuple[AudioFrame, ...]) -> AudioInputFailure | None:
+        for frame in frames:
+            failure = self._put(self._stt_queue, "stt", frame)
+            if failure is not None:
+                return failure
+        return None
 
     def _put(
         self,
