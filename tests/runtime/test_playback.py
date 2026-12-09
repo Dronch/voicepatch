@@ -41,6 +41,7 @@ from voicepatch.testing import (
     FakeTTSProvider,
     InMemoryLedgerStore,
     ManualClock,
+    TelemetryRecorder,
 )
 
 OUTPUT_FORMAT = AudioFormat(sample_rate_hz=24_000)
@@ -77,6 +78,7 @@ async def test_playback_preserves_audio_order_and_records_ledger_progress() -> N
     tts = await provider.open_session(context)
     transport = FakeMediaTransport()
     ledger = InMemoryLedgerStore()
+    telemetry = TelemetryRecorder()
     terminations: list[GenerationTerminated] = []
 
     async def report(event: GenerationTerminated) -> None:
@@ -95,6 +97,7 @@ async def test_playback_preserves_audio_order_and_records_ledger_progress() -> N
         DeterministicIdentifierSource(),
         report,
         lambda effect: None,
+        telemetry,
     )
     generation_id = GenerationId(uuid4())
     turn_id = TurnId(uuid4())
@@ -132,6 +135,9 @@ async def test_playback_preserves_audio_order_and_records_ledger_progress() -> N
     assert estimated[-1].accuracy is PlaybackAccuracy.ESTIMATED_PLAYHEAD
     assert terminations[0].outcome is GenerationOutcome.COMPLETED
     assert provider.sessions[0].generations[0].closed
+    metric_names = {metric.name for metric in telemetry.metrics}
+    assert "voicepatch_tts_first_audio_ms" in metric_names
+    assert "voicepatch_playback_samples_total" in metric_names
 
 
 @pytest.mark.asyncio
@@ -222,6 +228,7 @@ async def test_barge_in_breaks_playback_once_and_reports_audible_prefix() -> Non
     tts = await provider.open_session(context)
     transport = FakeMediaTransport()
     ledger = InMemoryLedgerStore()
+    telemetry = TelemetryRecorder()
     terminations: list[GenerationTerminated] = []
 
     async def report(event: GenerationTerminated) -> None:
@@ -240,6 +247,7 @@ async def test_barge_in_breaks_playback_once_and_reports_audible_prefix() -> Non
         DeterministicIdentifierSource(),
         report,
         lambda effect: None,
+        telemetry,
     )
     generation_id = GenerationId(uuid4())
     turn_id = TurnId(uuid4())
@@ -281,6 +289,9 @@ async def test_barge_in_breaks_playback_once_and_reports_audible_prefix() -> Non
         record for record in ledger.records if record.stage is PlaybackStage.ESTIMATED_PLAYED
     ]
     assert played_records[-1].played_sample_count == 480
+    metric_names = {metric.name for metric in telemetry.metrics}
+    assert "voicepatch_barge_in_stop_ms" in metric_names
+    assert "voicepatch_cancellations_total" in metric_names
 
 
 @pytest.mark.asyncio

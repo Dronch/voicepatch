@@ -21,11 +21,17 @@ from voicepatch.contracts import (
     TTSRequest,
     TurnId,
 )
+from voicepatch.observability import NO_OP_TELEMETRY, TelemetryEmitter
 from voicepatch.ports import (
     Clock,
     IdentifierSource,
     LedgerStore,
+    LogLevel,
     MediaTransport,
+    MetricKind,
+    Telemetry,
+    TelemetryAttributes,
+    TraceStatus,
     TTSGeneration,
     TTSSession,
 )
@@ -80,12 +86,18 @@ type _GenerationOperation = SynthesizeSegment | FinishGeneration
 
 
 class _OutboundQueue:
-    def __init__(self, audio_format: AudioFormat, capacity_ms: int) -> None:
+    def __init__(
+        self,
+        audio_format: AudioFormat,
+        capacity_ms: int,
+        report_depth: Callable[[int], None],
+    ) -> None:
         self._format = audio_format
         self._capacity_samples = audio_format.sample_rate_hz * capacity_ms // 1_000
         self._items: deque[_PlaybackItem] = deque()
         self._sample_count = 0
         self._condition = asyncio.Condition()
+        self._report_depth = report_depth
 
     async def put(self, item: _PlaybackItem) -> None:
         sample_count = item.frame.sample_count if isinstance(item, _AudioItem) else 0
@@ -97,6 +109,7 @@ class _OutboundQueue:
             )
             self._items.append(item)
             self._sample_count += sample_count
+            self._report_depth(self._sample_count)
             self._condition.notify_all()
 
     async def get(self) -> _PlaybackItem:
@@ -105,6 +118,7 @@ class _OutboundQueue:
             item = self._items.popleft()
             if isinstance(item, _AudioItem):
                 self._sample_count -= item.frame.sample_count
+            self._report_depth(self._sample_count)
             self._condition.notify_all()
             return item
 
@@ -115,6 +129,7 @@ class _OutboundQueue:
                 if isinstance(item, _PlaybackBarrier) and not item.completed.done():
                     item.completed.set_result(None)
             self._sample_count = 0
+            self._report_depth(0)
             self._condition.notify_all()
 
 
@@ -133,6 +148,7 @@ class PlaybackRuntime:
         identifiers: IdentifierSource,
         report_termination: Callable[[GenerationTerminated], Awaitable[None]],
         emit_effect: Callable[[EmitGenerationOutcome], None],
+        telemetry: Telemetry = NO_OP_TELEMETRY,
     ) -> None:
         self._session_id = session_id
         self._output_format = output_format
@@ -144,8 +160,9 @@ class PlaybackRuntime:
         self._identifiers = identifiers
         self._report_termination = report_termination
         self._emit_effect = emit_effect
+        self._telemetry = TelemetryEmitter(telemetry, clock)
         self._operations: asyncio.Queue[_GenerationOperation] = asyncio.Queue(operation_capacity)
-        self._outbound = _OutboundQueue(output_format, queue_capacity_ms)
+        self._outbound = _OutboundQueue(output_format, queue_capacity_ms, self._record_queue_depth)
         self._generation_idle = asyncio.Event()
         self._generation_idle.set()
         self._active_generation_id: GenerationId | None = None
@@ -172,6 +189,7 @@ class PlaybackRuntime:
             self._active_turn_id = effect.turn_id
             self._played_prefix = None
             self._epoch += 1
+            self._telemetry.metric("voicepatch_generations_started_total", MetricKind.COUNTER, 1)
             return
         if isinstance(effect, InterruptGeneration):
             await self._interrupt(effect)
@@ -226,8 +244,18 @@ class PlaybackRuntime:
                         content=item.segment.content,
                         accuracy=PlaybackAccuracy.SEGMENT_BOUNDARY,
                     )
+                    self._telemetry.trace_event(
+                        "voicepatch.playback.segment",
+                        (("accuracy", PlaybackAccuracy.SEGMENT_BOUNDARY.value),),
+                    )
                 continue
             if item.generation_id != self._active_generation_id:
+                self._telemetry.metric(
+                    "voicepatch_late_audio_frames_total",
+                    MetricKind.COUNTER,
+                    1,
+                    attributes=(("source", "outbound_queue"),),
+                )
                 continue
             send_task = asyncio.create_task(self._transport.send_audio(item.frame))
             self._active_send = send_task
@@ -267,6 +295,12 @@ class PlaybackRuntime:
                 content=None,
                 accuracy=PlaybackAccuracy.ESTIMATED_PLAYHEAD,
             )
+            self._telemetry.metric(
+                "voicepatch_playback_samples_total",
+                MetricKind.COUNTER,
+                item.frame.sample_count,
+                unit="samples",
+            )
             await self._record(item, PlaybackStage.SENT, item.cumulative_sample_count)
             await self._record(
                 item,
@@ -293,6 +327,8 @@ class PlaybackRuntime:
         )
         generation: TTSGeneration | None = None
         synthesized = 0
+        started_at_ns = self._clock.monotonic_ns()
+        first_audio_recorded = False
         try:
             generation = await self._run_operation(
                 self._tts.start_generation(
@@ -307,8 +343,22 @@ class PlaybackRuntime:
             self._active_tts = generation
             async for frame in generation.audio():
                 if epoch != self._epoch or effect.generation_id != self._active_generation_id:
+                    self._telemetry.metric(
+                        "voicepatch_late_audio_frames_total",
+                        MetricKind.COUNTER,
+                        1,
+                        attributes=(("source", "tts"),),
+                    )
                     return
                 self._validate_frame(frame)
+                if not first_audio_recorded:
+                    first_audio_recorded = True
+                    self._telemetry.metric(
+                        "voicepatch_tts_first_audio_ms",
+                        MetricKind.HISTOGRAM,
+                        (self._clock.monotonic_ns() - started_at_ns) / 1_000_000,
+                        unit="ms",
+                    )
                 synthesized += frame.sample_count
                 item = _AudioItem(
                     effect.generation_id,
@@ -330,6 +380,11 @@ class PlaybackRuntime:
                             synthesized,
                         )
                     )
+                )
+                self._telemetry.trace(
+                    "voicepatch.tts.segment",
+                    started_at_ns,
+                    self._clock.monotonic_ns(),
                 )
         except DeadlineExceeded:
             await self._fail_generation(
@@ -369,6 +424,12 @@ class PlaybackRuntime:
         active_tts = self._active_tts
         self._active_generation_id = None
         self._active_turn_id = None
+        self._telemetry.metric(
+            "voicepatch_cancellations_total",
+            MetricKind.COUNTER,
+            1,
+            attributes=(("reason", effect.outcome.value),),
+        )
         if active_tts is not None:
             await self._run_operation(active_tts.cancel())
         await self._outbound.clear()
@@ -391,6 +452,7 @@ class PlaybackRuntime:
         if effect.generation_id != self._active_generation_id:
             return
         self._epoch += 1
+        started_at_ns = self._clock.monotonic_ns()
         active_tts = self._active_tts
         completed_send_item = self._completed_send_item(effect.generation_id)
         self._active_generation_id = None
@@ -417,6 +479,19 @@ class PlaybackRuntime:
             )
             await self._report_failure(effect.generation_id, code, "playback interruption failed")
             return
+        self._telemetry.metric(
+            "voicepatch_barge_in_stop_ms",
+            MetricKind.HISTOGRAM,
+            (self._clock.monotonic_ns() - started_at_ns) / 1_000_000,
+            unit="ms",
+        )
+        self._telemetry.metric(
+            "voicepatch_cancellations_total",
+            MetricKind.COUNTER,
+            1,
+            attributes=(("reason", "barge_in"),),
+        )
+        self._telemetry.log("playback.interrupted", LogLevel.INFO)
         prefix = self._played_prefix
         if completed_send_item is not None and (
             prefix is None
@@ -481,6 +556,22 @@ class PlaybackRuntime:
         code: ErrorCode,
         message: str,
     ) -> None:
+        attributes: TelemetryAttributes = (("code", code.value),)
+        self._telemetry.metric(
+            "voicepatch_adapter_errors_total",
+            MetricKind.COUNTER,
+            1,
+            attributes=(("adapter", "playback"), ("operation", "generation"), *attributes),
+        )
+        timestamp_ns = self._clock.monotonic_ns()
+        self._telemetry.trace(
+            "voicepatch.playback_error",
+            timestamp_ns,
+            timestamp_ns,
+            status=TraceStatus.ERROR,
+            attributes=attributes,
+        )
+        self._telemetry.log("playback.error", LogLevel.ERROR, attributes)
         await self._report_termination(
             GenerationTerminated(
                 generation_id,
@@ -520,6 +611,15 @@ class PlaybackRuntime:
         ):
             return None
         return item
+
+    def _record_queue_depth(self, sample_count: int) -> None:
+        self._telemetry.metric(
+            "voicepatch_audio_queue_depth_samples",
+            MetricKind.HISTOGRAM,
+            sample_count,
+            unit="samples",
+            attributes=(("queue", "outbound_audio"),),
+        )
 
     async def _record(
         self,

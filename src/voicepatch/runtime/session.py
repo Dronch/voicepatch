@@ -27,6 +27,7 @@ from voicepatch.contracts import (
     UserSpeechStartedEvent,
     UserUtteranceCommittedEvent,
 )
+from voicepatch.observability import NO_OP_TELEMETRY, TelemetryEmitter
 from voicepatch.ports import (
     BackendProvider,
     BackendSession,
@@ -34,9 +35,14 @@ from voicepatch.ports import (
     EventJournal,
     IdentifierSource,
     LedgerStore,
+    LogLevel,
     MediaTransport,
+    MetricKind,
     STTProvider,
     STTSession,
+    Telemetry,
+    TelemetryAttributes,
+    TraceStatus,
     TTSProvider,
     TTSSession,
     VADProvider,
@@ -108,6 +114,7 @@ class SessionRuntimeDependencies:
     event_journal: EventJournal
     clock: Clock
     identifiers: IdentifierSource
+    telemetry: Telemetry = NO_OP_TELEMETRY
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +192,18 @@ type _ControlMessage = (
 type _EffectMessage = _RuntimeEffect | _StopEffects
 
 
+@dataclass(frozen=True, slots=True)
+class _ControlEnvelope:
+    message: _ControlMessage
+    enqueued_at_ns: int
+
+
+@dataclass(frozen=True, slots=True)
+class _EffectEnvelope:
+    message: _EffectMessage
+    enqueued_at_ns: int
+
+
 class SessionRuntimeError(RuntimeError):
     pass
 
@@ -209,9 +228,10 @@ class SessionRuntime:
         self._negotiated_capabilities = negotiated_capabilities
         self._config = config
         self._dependencies = dependencies
+        self._telemetry = TelemetryEmitter(dependencies.telemetry, dependencies.clock)
         self._state = SessionState.initial(context.session_id)
-        self._control_queue = BoundedControlQueue[_ControlMessage](config.control_queue_capacity)
-        self._effect_queue = BoundedControlQueue[_EffectMessage](config.control_queue_capacity)
+        self._control_queue = BoundedControlQueue[_ControlEnvelope](config.control_queue_capacity)
+        self._effect_queue = BoundedControlQueue[_EffectEnvelope](config.control_queue_capacity)
         self._transcripts = TranscriptAssembler(config.transcript_buffer_capacity_chars)
         self._commands = CommandProcessor(
             config.command_result_cache_capacity,
@@ -227,6 +247,8 @@ class SessionRuntime:
         self._run_called = False
         self._running = False
         self._shutdown_requested = False
+        self._run_started_at_ns: int | None = None
+        self._first_backend_command_received = False
 
     @property
     def state(self) -> SessionState:
@@ -263,13 +285,16 @@ class SessionRuntime:
             raise RuntimeError("session shutdown is already requested")
         termination = SessionTerminated(outcome=outcome, error=error)
         self._shutdown_requested = True
-        await self._control_queue.put(_ShutdownRequested(termination))
+        await self._put_control(_ShutdownRequested(termination))
 
     async def run(self) -> SessionState:
         if self._run_called:
             raise RuntimeError("session runtime can only run once")
         self._run_called = True
         self._running = True
+        self._run_started_at_ns = self._dependencies.clock.monotonic_ns()
+        self._telemetry.metric("voicepatch_sessions_active", MetricKind.UP_DOWN_COUNTER, 1)
+        self._telemetry.log("session.run_started", LogLevel.INFO)
         stack = AsyncExitStack()
         await stack.__aenter__()
         try:
@@ -296,6 +321,44 @@ class SessionRuntime:
                     ),
                 )
             finally:
+                ended_at_ns = self._dependencies.clock.monotonic_ns()
+                outcome = (
+                    self._state.terminal_outcome.value
+                    if self._state.terminal_outcome is not None
+                    else "failed"
+                )
+                status = (
+                    TraceStatus.OK
+                    if self._state.terminal_outcome is not SessionOutcome.FAILED
+                    and self._state.lifecycle is SessionLifecycle.TERMINATED
+                    else TraceStatus.ERROR
+                )
+                self._telemetry.trace(
+                    "voicepatch.session",
+                    self._require_run_started_at_ns(),
+                    ended_at_ns,
+                    status=status,
+                    attributes=(("outcome", outcome),),
+                )
+                self._telemetry.metric("voicepatch_sessions_active", MetricKind.UP_DOWN_COUNTER, -1)
+                self._telemetry.metric(
+                    "voicepatch_sessions_total",
+                    MetricKind.COUNTER,
+                    1,
+                    attributes=(("outcome", outcome),),
+                )
+                self._telemetry.metric(
+                    "voicepatch_session_duration_ms",
+                    MetricKind.HISTOGRAM,
+                    (ended_at_ns - self._require_run_started_at_ns()) / 1_000_000,
+                    unit="ms",
+                    attributes=(("outcome", outcome),),
+                )
+                self._telemetry.log(
+                    "session.run_finished",
+                    LogLevel.INFO if status is TraceStatus.OK else LogLevel.ERROR,
+                    (("outcome", outcome),),
+                )
                 self._running = False
                 self._finished.set()
 
@@ -327,6 +390,7 @@ class SessionRuntime:
             )
             stack.push_async_callback(tts.aclose)
         except Exception as error:
+            self._adapter_error("runtime", "open_handles", ErrorCode.UNAVAILABLE)
             raise SessionStartupError("could not open session handles") from error
         return _SessionHandles(backend=backend, vad=vad, stt=stt, tts=tts)
 
@@ -353,6 +417,7 @@ class SessionRuntime:
             self._report_turn_event,
             self._report_stt_discontinuity,
             lambda: self._state.output.phase is not OutputPhase.IDLE,
+            self._dependencies.telemetry,
         )
         self._playback = PlaybackRuntime(
             self._context.session_id,
@@ -367,6 +432,7 @@ class SessionRuntime:
             self._dependencies.identifiers,
             self._report_generation_termination,
             self._enqueue_effect,
+            self._dependencies.telemetry,
         )
         try:
             async with asyncio.TaskGroup() as task_group:
@@ -450,33 +516,39 @@ class SessionRuntime:
             scope=ErrorScope.SESSION,
             retryable=failure.code is ErrorCode.UNAVAILABLE,
         )
-        await self._control_queue.put(
+        self._adapter_error("media", "input", failure.code)
+        await self._put_control(
             _ShutdownRequested(SessionTerminated(outcome=SessionOutcome.FAILED, error=error))
         )
 
     async def _report_turn_event(self, event: TurnEvent) -> None:
-        await self._control_queue.put(_TurnEventReceived(event))
+        await self._put_control(_TurnEventReceived(event))
 
     async def _report_stt_discontinuity(self) -> None:
-        await self._control_queue.put(_STTDiscontinuity())
+        await self._put_control(_STTDiscontinuity())
 
     async def _read_stt_events(self, stt: STTSession) -> None:
         async for event in stt.events():
-            await self._control_queue.put(_TranscriptReceived(event))
+            await self._put_control(_TranscriptReceived(event))
 
     async def _read_backend_commands(self, backend: BackendSession) -> None:
         async for command in backend.commands():
-            await self._control_queue.put(_BackendCommandReceived(command))
+            await self._put_control(_BackendCommandReceived(command))
 
     async def _report_generation_termination(self, event: GenerationTerminated) -> None:
-        await self._control_queue.put(event)
+        await self._put_control(event)
 
     async def _run_control_actor(self) -> None:
         self._apply(BackendConnected())
         self._apply(SessionActivated())
         while True:
-            message = await self._control_queue.get()
+            envelope = await self._control_queue.get()
+            self._record_queue_dequeue(
+                "control", envelope.enqueued_at_ns, self._control_queue.qsize()
+            )
+            message = envelope.message
             if isinstance(message, _EffectFailed):
+                self._adapter_error("runtime", type(message.effect).__name__, ErrorCode.INTERNAL)
                 raise SessionEffectError("session effect failed") from message.error
             if isinstance(message, _EffectSucceeded):
                 if isinstance(message.effect, EmitSessionStarted):
@@ -526,24 +598,48 @@ class SessionRuntime:
         self._maybe_terminate()
 
     def _process_backend_command(self, command: BackendCommand) -> None:
+        if not self._first_backend_command_received:
+            self._first_backend_command_received = True
+            self._telemetry.metric(
+                "voicepatch_backend_first_command_ms",
+                MetricKind.HISTOGRAM,
+                (self._dependencies.clock.monotonic_ns() - self._require_run_started_at_ns())
+                / 1_000_000,
+                unit="ms",
+            )
         resolution = self._commands.process(self._state, command)
+        self._telemetry.metric(
+            "voicepatch_backend_commands_total",
+            MetricKind.COUNTER,
+            1,
+            attributes=(
+                ("command", command.type),
+                ("status", resolution.result.status.value),
+            ),
+        )
         self._enqueue_effect(_RecordCommand(command))
+        previous = self._state
         self._state = resolution.state
+        self._record_state_transitions(previous, self._state)
         self._enqueue_effect(_SendCommandResult(resolution.result))
         for effect in resolution.effects:
             self._enqueue_effect(effect)
 
     async def _run_effect_executor(self) -> None:
         while True:
-            effect = await self._effect_queue.get()
+            envelope = await self._effect_queue.get()
+            self._record_queue_dequeue(
+                "effect", envelope.enqueued_at_ns, self._effect_queue.qsize()
+            )
+            effect = envelope.message
             if isinstance(effect, _StopEffects):
                 return
             try:
                 await self._run_operation(self._execute_effect(effect))
             except Exception as error:
-                await self._control_queue.put(_EffectFailed(effect, error))
+                await self._put_control(_EffectFailed(effect, error))
             else:
-                await self._control_queue.put(_EffectSucceeded(effect))
+                await self._put_control(_EffectSucceeded(effect))
 
     async def _execute_effect(self, effect: _RuntimeEffect) -> None:
         handles = self._require_handles()
@@ -627,6 +723,17 @@ class SessionRuntime:
                 outcome=effect.outcome,
                 error=effect.error,
             )
+            self._telemetry.metric(
+                "voicepatch_generation_outcomes_total",
+                MetricKind.COUNTER,
+                1,
+                attributes=(("outcome", effect.outcome.value),),
+            )
+            self._telemetry.log(
+                "generation.finished",
+                LogLevel.ERROR if effect.error is not None else LogLevel.INFO,
+                (("outcome", effect.outcome.value),),
+            )
         elif isinstance(effect, EmitPlaybackOutcome):
             event = PlaybackOutcomeEvent(
                 event_id=EventId(self._dependencies.identifiers.next_uuid()),
@@ -641,6 +748,15 @@ class SessionRuntime:
                 accuracy=effect.accuracy,
                 error=effect.error,
             )
+            self._telemetry.metric(
+                "voicepatch_playback_outcomes_total",
+                MetricKind.COUNTER,
+                1,
+                attributes=(
+                    ("outcome", effect.outcome.value),
+                    ("accuracy", effect.accuracy.value),
+                ),
+            )
         else:
             raise SessionEffectError(f"unsupported session effect: {type(effect).__name__}")
         await handles.backend.send_event(event)
@@ -654,6 +770,8 @@ class SessionRuntime:
             return
         if isinstance(event, TurnSpeechStarted):
             self._apply(SpeechStarted(event.utterance_id, barge_in=event.barge_in))
+            if event.barge_in:
+                self._telemetry.metric("voicepatch_barge_ins_total", MetricKind.COUNTER, 1)
         elif isinstance(event, TurnSpeechPaused):
             self._apply(SpeechPaused(event.utterance_id))
         elif isinstance(event, TurnSpeechResumed):
@@ -662,6 +780,20 @@ class SessionRuntime:
             if self._transcripts.is_duplicate_commit(event.utterance_id):
                 return
             transcript = self._transcripts.commit(event)
+            self._telemetry.metric("voicepatch_utterances_committed_total", MetricKind.COUNTER, 1)
+            timestamp_ns = self._dependencies.clock.monotonic_ns()
+            self._telemetry.trace(
+                "voicepatch.utterance",
+                timestamp_ns,
+                timestamp_ns,
+                attributes=(
+                    ("has_transcript", transcript is not None),
+                    (
+                        "acoustic_duration_ms",
+                        (event.speech_ended_at_ns - event.speech_started_at_ns) / 1_000_000,
+                    ),
+                ),
+            )
             if transcript is None:
                 self._apply(UtteranceCommitted(event.utterance_id))
             else:
@@ -680,10 +812,12 @@ class SessionRuntime:
                 )
 
     def _apply(self, input: ReducerInput) -> None:
+        previous = self._state
         result = reduce_session(self._state, input)
         if result.rejection is not None:
             raise SessionRuntimeError(result.rejection.message)
         self._state = result.state
+        self._record_state_transitions(previous, self._state)
         for effect in result.effects:
             self._enqueue_effect(effect)
 
@@ -701,10 +835,98 @@ class SessionRuntime:
         self._apply(termination)
 
     def _enqueue_effect(self, effect: _EffectMessage) -> None:
+        enqueued_at_ns = self._dependencies.clock.monotonic_ns()
         try:
-            self._effect_queue.put_nowait(effect)
+            self._effect_queue.put_nowait(_EffectEnvelope(effect, enqueued_at_ns))
         except ControlQueueFull as error:
+            self._telemetry.metric(
+                "voicepatch_queue_overflows_total",
+                MetricKind.COUNTER,
+                1,
+                attributes=(("queue", "effect"),),
+            )
+            self._telemetry.log("queue.overflow", LogLevel.ERROR, (("queue", "effect"),))
             raise SessionRuntimeError("session effect queue is full") from error
+        self._record_queue_depth("effect", self._effect_queue.qsize())
+
+    async def _put_control(self, message: _ControlMessage) -> None:
+        if self._control_queue.qsize() >= self._control_queue.capacity:
+            self._telemetry.metric(
+                "voicepatch_queue_overflows_total",
+                MetricKind.COUNTER,
+                1,
+                attributes=(("queue", "control"),),
+            )
+        enqueued_at_ns = self._dependencies.clock.monotonic_ns()
+        await self._control_queue.put(_ControlEnvelope(message, enqueued_at_ns))
+        self._record_queue_depth("control", self._control_queue.qsize())
+
+    def _record_queue_dequeue(self, queue: str, enqueued_at_ns: int, depth: int) -> None:
+        self._record_queue_depth(queue, depth)
+        self._telemetry.metric(
+            "voicepatch_queue_latency_ms",
+            MetricKind.HISTOGRAM,
+            (self._dependencies.clock.monotonic_ns() - enqueued_at_ns) / 1_000_000,
+            unit="ms",
+            attributes=(("queue", queue),),
+        )
+
+    def _record_queue_depth(self, queue: str, depth: int) -> None:
+        self._telemetry.metric(
+            "voicepatch_queue_depth_items",
+            MetricKind.HISTOGRAM,
+            depth,
+            unit="items",
+            attributes=(("queue", queue),),
+        )
+
+    def _record_state_transitions(self, previous: SessionState, current: SessionState) -> None:
+        transitions = (
+            ("session", previous.lifecycle.value, current.lifecycle.value),
+            ("speech", previous.user_speech.phase.value, current.user_speech.phase.value),
+            ("output", previous.output.phase.value, current.output.phase.value),
+            ("backend", previous.backend_link.value, current.backend_link.value),
+        )
+        timestamp_ns = self._dependencies.clock.monotonic_ns()
+        for machine, previous_phase, current_phase in transitions:
+            if previous_phase == current_phase:
+                continue
+            attributes: TelemetryAttributes = (
+                ("machine", machine),
+                ("from", previous_phase),
+                ("to", current_phase),
+            )
+            self._telemetry.metric(
+                "voicepatch_state_transitions_total",
+                MetricKind.COUNTER,
+                1,
+                attributes=attributes,
+            )
+            self._telemetry.trace(
+                "voicepatch.state_transition",
+                timestamp_ns,
+                timestamp_ns,
+                attributes=attributes,
+            )
+
+    def _adapter_error(self, adapter: str, operation: str, code: ErrorCode) -> None:
+        attributes: TelemetryAttributes = (
+            ("adapter", adapter),
+            ("operation", operation),
+            ("code", code.value),
+        )
+        self._telemetry.metric(
+            "voicepatch_adapter_errors_total",
+            MetricKind.COUNTER,
+            1,
+            attributes=attributes,
+        )
+        self._telemetry.log("adapter.error", LogLevel.ERROR, attributes)
+
+    def _require_run_started_at_ns(self) -> int:
+        if self._run_started_at_ns is None:
+            raise SessionRuntimeError("session run has not started")
+        return self._run_started_at_ns
 
     async def _run_operation[T](self, operation: Awaitable[T]) -> T:
         return await run_with_deadline(

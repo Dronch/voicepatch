@@ -20,6 +20,7 @@ from voicepatch.contracts import (
     SessionContext,
     SessionId,
 )
+from voicepatch.ports import MetricRecord, StructuredLogRecord, TraceRecord, TraceStatus
 from voicepatch.runtime.state import BackendLinkPhase, SessionLifecycle
 from voicepatch.runtime.timing import DeadlineExceeded
 from voicepatch.testing import (
@@ -34,6 +35,7 @@ from voicepatch.testing import (
     InMemoryLedgerStore,
     ManualClock,
     RecordingEventJournal,
+    TelemetryRecorder,
 )
 
 
@@ -47,6 +49,7 @@ class _RuntimeFakes:
     ledger: InMemoryLedgerStore
     journal: RecordingEventJournal
     clock: ManualClock
+    telemetry: TelemetryRecorder
 
     def dependencies(self) -> SessionRuntimeDependencies:
         return SessionRuntimeDependencies(
@@ -59,6 +62,7 @@ class _RuntimeFakes:
             event_journal=self.journal,
             clock=self.clock,
             identifiers=DeterministicIdentifierSource(),
+            telemetry=self.telemetry,
         )
 
 
@@ -107,6 +111,7 @@ def _fakes(
         ledger=InMemoryLedgerStore(),
         journal=RecordingEventJournal(),
         clock=ManualClock(),
+        telemetry=TelemetryRecorder(),
     )
 
 
@@ -160,6 +165,73 @@ async def test_session_runtime_completes_and_closes_owned_handles() -> None:
     assert fakes.journal.flushed_sessions == [context.session_id]
     assert fakes.clock.pending_waiter_count == 0
     assert _owned_task_names(context) == []
+    assert all(metric.name.startswith("voicepatch_") for metric in fakes.telemetry.metrics)
+    assert {trace.name for trace in fakes.telemetry.traces} >= {
+        "voicepatch.session",
+        "voicepatch.state_transition",
+    }
+    assert {record.event for record in fakes.telemetry.logs} >= {
+        "session.run_started",
+        "session.run_finished",
+    }
+    forbidden_labels = {"session_id", "user_id", "conversation_id", "utterance_id", "text"}
+    assert all(
+        key not in forbidden_labels
+        for metric in fakes.telemetry.metrics
+        for key, _ in metric.attributes
+    )
+    sensitive_values = {
+        str(context.session_id),
+        str(context.conversation_id),
+        str(context.connection_id),
+    }
+    assert all(
+        str(value) not in sensitive_values
+        for metric in fakes.telemetry.metrics
+        for _, value in metric.attributes
+    )
+
+
+class _FailingTelemetry:
+    def record_trace(self, record: TraceRecord) -> None:
+        raise RuntimeError("trace failure")
+
+    def record_metric(self, record: MetricRecord) -> None:
+        raise RuntimeError("metric failure")
+
+    def record_log(self, record: StructuredLogRecord) -> None:
+        raise RuntimeError("log failure")
+
+
+@pytest.mark.asyncio
+async def test_telemetry_failure_does_not_fail_session() -> None:
+    context = _context()
+    fakes = _fakes()
+    dependencies = fakes.dependencies()
+    runtime = SessionRuntime(
+        context,
+        NegotiatedCapabilities(),
+        _config(),
+        SessionRuntimeDependencies(
+            transport=dependencies.transport,
+            backend_provider=dependencies.backend_provider,
+            vad_provider=dependencies.vad_provider,
+            stt_provider=dependencies.stt_provider,
+            tts_provider=dependencies.tts_provider,
+            ledger_store=dependencies.ledger_store,
+            event_journal=dependencies.event_journal,
+            clock=dependencies.clock,
+            identifiers=dependencies.identifiers,
+            telemetry=_FailingTelemetry(),
+        ),
+    )
+    running = asyncio.create_task(runtime.run())
+    await runtime.wait_started()
+
+    await runtime.request_shutdown()
+    state = await running
+
+    assert state.lifecycle is SessionLifecycle.TERMINATED
 
 
 @pytest.mark.asyncio
@@ -178,6 +250,13 @@ async def test_partial_startup_failure_rolls_back_acquired_handles() -> None:
         await runtime.wait_started()
 
     assert fakes.backend.sessions[0].closed
+    assert any(
+        trace.name == "voicepatch.session" and trace.status is TraceStatus.ERROR
+        for trace in fakes.telemetry.traces
+    )
+    assert any(
+        metric.name == "voicepatch_adapter_errors_total" for metric in fakes.telemetry.metrics
+    )
     assert fakes.backend.sessions[0].close_count == 1
     assert fakes.transport.closed
     assert fakes.stt.sessions == []

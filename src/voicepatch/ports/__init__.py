@@ -5,6 +5,17 @@ from .media import CallControl, MediaTransport
 from .persistence import EventJournal, LedgerStore
 from .resampling import AudioResampler, AudioResamplerFactory
 from .stt import STTProvider, STTSession
+from .telemetry import (
+    LogLevel,
+    MetricKind,
+    MetricRecord,
+    StructuredLogRecord,
+    Telemetry,
+    TelemetryAttribute,
+    TelemetryAttributes,
+    TraceRecord,
+    TraceStatus,
+)
 from .tts import TTSGeneration, TTSProvider, TTSSession
 from .vad import VADProvider, VADSession
 
@@ -18,12 +29,21 @@ __all__ = (
     "EventJournal",
     "IdentifierSource",
     "LedgerStore",
+    "LogLevel",
     "MediaTransport",
+    "MetricKind",
+    "MetricRecord",
     "STTProvider",
     "STTSession",
+    "StructuredLogRecord",
     "TTSGeneration",
     "TTSProvider",
     "TTSSession",
+    "Telemetry",
+    "TelemetryAttribute",
+    "TelemetryAttributes",
+    "TraceRecord",
+    "TraceStatus",
     "VADProvider",
     "VADSession",
 )

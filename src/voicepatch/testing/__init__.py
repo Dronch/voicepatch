@@ -16,6 +16,7 @@ from .speech import (
     PassthroughResampler,
     PassthroughResamplerFactory,
 )
+from .telemetry import TelemetryRecorder
 
 __all__ = (
     "AsyncGate",
@@ -39,4 +40,5 @@ __all__ = (
     "PassthroughResampler",
     "PassthroughResamplerFactory",
     "RecordingEventJournal",
+    "TelemetryRecorder",
 )

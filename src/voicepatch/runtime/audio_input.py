@@ -7,7 +7,15 @@ from voicepatch.audio import (
     InboundAudioQueue,
 )
 from voicepatch.contracts import AudioFrame, ErrorCode
-from voicepatch.ports import Clock, MediaTransport, STTSession, VADSession
+from voicepatch.observability import TelemetryEmitter
+from voicepatch.ports import (
+    Clock,
+    MediaTransport,
+    MetricKind,
+    STTSession,
+    Telemetry,
+    VADSession,
+)
 from voicepatch.turntaking import TurnEvent, TurnManager
 
 from .config import SessionRuntimeConfig, STTInputMode
@@ -33,6 +41,7 @@ class InboundAudioDataPlane:
         report_turn_event: Callable[[TurnEvent], Awaitable[None]],
         report_stt_discontinuity: Callable[[], Awaitable[None]],
         output_active: Callable[[], bool],
+        telemetry: Telemetry,
     ) -> None:
         self._transport = transport
         self._vad = vad
@@ -44,6 +53,7 @@ class InboundAudioDataPlane:
         self._report_turn_event = report_turn_event
         self._report_stt_discontinuity = report_stt_discontinuity
         self._output_active = output_active
+        self._telemetry = TelemetryEmitter(telemetry, clock)
         self._vad_queue = InboundAudioQueue(
             config.input_audio_format,
             config.inbound_audio_queue_capacity_ms,
@@ -89,6 +99,7 @@ class InboundAudioDataPlane:
         try:
             while True:
                 frame = await self._vad_queue.get()
+                self._record_queue_depth("inbound_vad", self._vad_queue.queued_sample_count)
                 observation = await self._run_operation(self._vad.observe(frame))
                 decision = self._turn_manager.observe(
                     frame,
@@ -114,6 +125,7 @@ class InboundAudioDataPlane:
         try:
             while True:
                 frame = await self._stt_queue.get()
+                self._record_queue_depth("inbound_stt", self._stt_queue.queued_sample_count)
                 if frame.discontinuity:
                     await self._report_stt_discontinuity()
                 await self._run_operation(self._stt.write(frame))
@@ -134,15 +146,32 @@ class InboundAudioDataPlane:
         frame: AudioFrame,
     ) -> AudioInputFailure | None:
         dropped = queue.put(frame)
+        self._record_queue_depth(f"inbound_{consumer}", queue.queued_sample_count)
         if dropped.frame_count == 0:
             self._overflow_counts[consumer] = 0
             return None
         self._overflow_counts[consumer] += 1
+        self._telemetry.metric(
+            "voicepatch_audio_frames_dropped_total",
+            MetricKind.COUNTER,
+            dropped.frame_count,
+            unit="frames",
+            attributes=(("consumer", consumer),),
+        )
         if self._overflow_counts[consumer] < self._config.max_consecutive_audio_overflows:
             return None
         return AudioInputFailure(
             ErrorCode.RESOURCE_EXHAUSTED,
             f"inbound audio {consumer} queue repeatedly overflowed",
+        )
+
+    def _record_queue_depth(self, queue: str, sample_count: int) -> None:
+        self._telemetry.metric(
+            "voicepatch_audio_queue_depth_samples",
+            MetricKind.HISTOGRAM,
+            sample_count,
+            unit="samples",
+            attributes=(("queue", queue),),
         )
 
     def _validate_frame(self, frame: AudioFrame) -> AudioInputFailure | None:
