@@ -399,10 +399,10 @@ class PlaybackRuntime:
                 "speech synthesis failed",
             )
         finally:
-            if generation is not None:
-                await self._run_operation(generation.aclose())
             if self._active_tts is generation:
                 self._active_tts = None
+            if generation is not None:
+                await self._run_operation(generation.aclose())
 
     async def _finish(self, effect: FinishGeneration) -> None:
         if effect.generation_id != self._active_generation_id:

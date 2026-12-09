@@ -36,12 +36,16 @@ class AsyncStreamScenario[T]:
         self,
         items: Iterable[T] = (),
         *,
+        start: AsyncOperationScenario | None = None,
         end: AsyncOperationScenario | None = None,
     ) -> None:
         self._items = tuple(items)
+        self._start = start
         self._end = end
 
     async def iterate(self) -> AsyncGenerator[T, None]:
+        if self._start is not None:
+            await self._start.run()
         for item in self._items:
             yield item
         if self._end is not None:

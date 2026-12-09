@@ -306,7 +306,7 @@ async def test_invalid_or_repeatedly_overloaded_input_fails_the_session(
     config: SessionRuntimeConfig,
     expected_code: ErrorCode,
 ) -> None:
-    runtime, backend, _, _ = _runtime(frames, [0.1] * len(frames), config)
+    runtime, backend, vad, stt = _runtime(frames, [0.1] * len(frames), config)
 
     state = await runtime.run()
 
@@ -316,3 +316,7 @@ async def test_invalid_or_repeatedly_overloaded_input_fails_the_session(
     assert closed.type == "session.closed"
     assert closed.error is not None
     assert closed.error.code is expected_code
+    assert backend.sessions[0].closed
+    assert vad.sessions[0].closed
+    assert stt.sessions[0].closed
+    assert not runtime.running

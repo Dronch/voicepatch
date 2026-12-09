@@ -202,31 +202,37 @@ async def test_runtime_processes_commands_and_sends_idempotent_results() -> None
             format=ContentFormat.PLAIN_TEXT,
         ),
     )
-    invalid_segment = GenerationSegmentCommand(
+    replacement = _start_command(
+        state,
+        replaces_generation_id=start.generation_id,
+    )
+    stale_segment = GenerationSegmentCommand(
         message_id=MessageId(uuid4()),
         session_id=context.session_id,
         turn_id=start.turn_id,
         generation_id=start.generation_id,
         segment=SpeechSegment(
             segment_id=SegmentId(uuid4()),
-            index=2,
-            content="skipped",
+            index=1,
+            content="stale",
             format=ContentFormat.PLAIN_TEXT,
         ),
     )
-    commands = (start, start, segment, segment, invalid_segment)
+    commands = (start, start, segment, segment, replacement, stale_segment)
     backend = FakeBackendProvider(AsyncStreamScenario(commands))
     journal = RecordingEventJournal()
+    transport = FakeMediaTransport()
+    tts = FakeTTSProvider((FakeTTSGenerationScenario(audio=AsyncStreamScenario()),))
     runtime = SessionRuntime(
         context,
         NegotiatedCapabilities(),
         _config(),
         SessionRuntimeDependencies(
-            transport=FakeMediaTransport(),
+            transport=transport,
             backend_provider=backend,
             vad_provider=FakeVADProvider(),
             stt_provider=FakeSTTProvider(),
-            tts_provider=FakeTTSProvider((FakeTTSGenerationScenario(audio=AsyncStreamScenario()),)),
+            tts_provider=tts,
             ledger_store=InMemoryLedgerStore(),
             event_journal=journal,
             clock=ManualClock(),
@@ -237,13 +243,13 @@ async def test_runtime_processes_commands_and_sends_idempotent_results() -> None
     await runtime.wait_started()
     await _wait_until(lambda: len(backend.sessions[0].sent_results) == len(commands))
     state_after_commands = runtime.state
-    running.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await running
+    await runtime.request_shutdown()
+    await running
 
     results = backend.sessions[0].sent_results
     journaled_results = [record for record in journal.records if isinstance(record, CommandResult)]
     assert [result.status for result in results] == [
+        CommandStatus.ACCEPTED,
         CommandStatus.ACCEPTED,
         CommandStatus.ACCEPTED,
         CommandStatus.ACCEPTED,
@@ -253,7 +259,12 @@ async def test_runtime_processes_commands_and_sends_idempotent_results() -> None
     assert results[1] == results[0]
     assert results[3] == results[2]
     assert results[-1].error is not None
-    assert results[-1].error.code is ErrorCode.FAILED_PRECONDITION
+    assert results[-1].error.code is ErrorCode.NOT_FOUND
     assert state_after_commands.output.generation is not None
-    assert state_after_commands.output.generation.next_segment_index == 1
+    assert state_after_commands.output.generation.generation_id == replacement.generation_id
+    assert state_after_commands.output.generation.next_segment_index == 0
     assert journaled_results == results
+    assert len(tts.sessions[0].requests) == 1
+    assert backend.sessions[0].closed
+    assert tts.sessions[0].closed
+    assert transport.closed
