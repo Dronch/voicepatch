@@ -1,0 +1,391 @@
+import asyncio
+from collections import deque
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
+from voicepatch.contracts import (
+    AudioFormat,
+    AudioFrame,
+    ErrorCode,
+    ErrorId,
+    ErrorInfo,
+    ErrorScope,
+    GenerationId,
+    GenerationOutcome,
+    PlaybackAccuracy,
+    PlaybackLedgerRecord,
+    PlaybackStage,
+    SessionId,
+    SpeechSegment,
+    TTSRequest,
+    TurnId,
+)
+from voicepatch.ports import (
+    Clock,
+    IdentifierSource,
+    LedgerStore,
+    MediaTransport,
+    TTSGeneration,
+    TTSSession,
+)
+
+from .reducer import (
+    CancelGeneration,
+    EmitGenerationOutcome,
+    FinishGeneration,
+    GenerationTerminated,
+    StartGeneration,
+    SynthesizeSegment,
+)
+from .timing import Deadline, DeadlineExceeded, run_with_deadline
+
+
+@dataclass(frozen=True, slots=True)
+class _AudioItem:
+    generation_id: GenerationId
+    turn_id: TurnId
+    segment: SpeechSegment
+    frame: AudioFrame
+    cumulative_sample_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class _PlaybackBarrier:
+    generation_id: GenerationId
+    completed: asyncio.Future[None]
+
+
+type _PlaybackItem = _AudioItem | _PlaybackBarrier
+type _GenerationOperation = SynthesizeSegment | FinishGeneration
+
+
+class _OutboundQueue:
+    def __init__(self, audio_format: AudioFormat, capacity_ms: int) -> None:
+        self._format = audio_format
+        self._capacity_samples = audio_format.sample_rate_hz * capacity_ms // 1_000
+        self._items: deque[_PlaybackItem] = deque()
+        self._sample_count = 0
+        self._condition = asyncio.Condition()
+
+    async def put(self, item: _PlaybackItem) -> None:
+        sample_count = item.frame.sample_count if isinstance(item, _AudioItem) else 0
+        if sample_count > self._capacity_samples:
+            raise ValueError("outbound audio frame exceeds queue capacity")
+        async with self._condition:
+            await self._condition.wait_for(
+                lambda: self._sample_count + sample_count <= self._capacity_samples
+            )
+            self._items.append(item)
+            self._sample_count += sample_count
+            self._condition.notify_all()
+
+    async def get(self) -> _PlaybackItem:
+        async with self._condition:
+            await self._condition.wait_for(lambda: bool(self._items))
+            item = self._items.popleft()
+            if isinstance(item, _AudioItem):
+                self._sample_count -= item.frame.sample_count
+            self._condition.notify_all()
+            return item
+
+    async def clear(self) -> None:
+        async with self._condition:
+            while self._items:
+                item = self._items.popleft()
+                if isinstance(item, _PlaybackBarrier) and not item.completed.done():
+                    item.completed.set_result(None)
+            self._sample_count = 0
+            self._condition.notify_all()
+
+
+class PlaybackRuntime:
+    def __init__(
+        self,
+        session_id: SessionId,
+        output_format: AudioFormat,
+        queue_capacity_ms: int,
+        operation_timeout_ms: int,
+        operation_capacity: int,
+        tts: TTSSession,
+        transport: MediaTransport,
+        ledger: LedgerStore,
+        clock: Clock,
+        identifiers: IdentifierSource,
+        report_termination: Callable[[GenerationTerminated], Awaitable[None]],
+        emit_effect: Callable[[EmitGenerationOutcome], None],
+    ) -> None:
+        self._session_id = session_id
+        self._output_format = output_format
+        self._operation_timeout_ns = operation_timeout_ms * 1_000_000
+        self._tts = tts
+        self._transport = transport
+        self._ledger = ledger
+        self._clock = clock
+        self._identifiers = identifiers
+        self._report_termination = report_termination
+        self._emit_effect = emit_effect
+        self._operations: asyncio.Queue[_GenerationOperation] = asyncio.Queue(operation_capacity)
+        self._outbound = _OutboundQueue(output_format, queue_capacity_ms)
+        self._generation_idle = asyncio.Event()
+        self._generation_idle.set()
+        self._active_generation_id: GenerationId | None = None
+        self._active_turn_id: TurnId | None = None
+        self._active_tts: TTSGeneration | None = None
+        self._epoch = 0
+
+    async def apply(
+        self,
+        effect: StartGeneration | CancelGeneration | SynthesizeSegment | FinishGeneration,
+    ) -> None:
+        if isinstance(effect, StartGeneration):
+            self._active_generation_id = effect.generation_id
+            self._active_turn_id = effect.turn_id
+            self._epoch += 1
+            return
+        if isinstance(effect, CancelGeneration):
+            await self._cancel(effect)
+            return
+        await self._operations.put(effect)
+
+    async def shutdown(self) -> None:
+        if self._active_generation_id is None or self._active_turn_id is None:
+            return
+        await self._cancel(
+            CancelGeneration(
+                self._active_generation_id,
+                self._active_turn_id,
+                GenerationOutcome.CANCELLED,
+            )
+        )
+
+    async def wait_generation_idle(self) -> None:
+        await self._generation_idle.wait()
+
+    async def run_generation_worker(self) -> None:
+        while True:
+            operation = await self._operations.get()
+            self._generation_idle.clear()
+            try:
+                if isinstance(operation, SynthesizeSegment):
+                    await self._synthesize(operation)
+                else:
+                    await self._finish(operation)
+            finally:
+                self._generation_idle.set()
+
+    async def run_playback_worker(self) -> None:
+        while True:
+            item = await self._outbound.get()
+            if isinstance(item, _PlaybackBarrier):
+                if not item.completed.done():
+                    item.completed.set_result(None)
+                continue
+            if item.generation_id != self._active_generation_id:
+                continue
+            try:
+                await self._run_operation(self._transport.send_audio(item.frame))
+            except DeadlineExceeded:
+                await self._fail_generation(
+                    item.generation_id,
+                    ErrorCode.DEADLINE_EXCEEDED,
+                    "media transport deadline exceeded",
+                )
+                continue
+            except Exception:
+                await self._fail_generation(
+                    item.generation_id,
+                    ErrorCode.UNAVAILABLE,
+                    "media transport failed",
+                )
+                continue
+            await self._record(item, PlaybackStage.SENT, item.cumulative_sample_count)
+            await self._record(
+                item,
+                PlaybackStage.ESTIMATED_PLAYED,
+                item.cumulative_sample_count,
+                played=item.cumulative_sample_count,
+            )
+
+    async def _synthesize(self, effect: SynthesizeSegment) -> None:
+        if effect.generation_id != self._active_generation_id:
+            return
+        epoch = self._epoch
+        await self._run_operation(
+            self._ledger.append(
+                PlaybackLedgerRecord(
+                    session_id=self._session_id,
+                    turn_id=effect.turn_id,
+                    generation_id=effect.generation_id,
+                    segment=effect.segment,
+                    stage=PlaybackStage.GENERATED,
+                    recorded_at_ns=self._clock.monotonic_ns(),
+                )
+            )
+        )
+        generation: TTSGeneration | None = None
+        synthesized = 0
+        try:
+            generation = await self._run_operation(
+                self._tts.start_generation(
+                    TTSRequest(
+                        generation_id=effect.generation_id,
+                        turn_id=effect.turn_id,
+                        segment=effect.segment,
+                        output_format=self._output_format,
+                    )
+                )
+            )
+            self._active_tts = generation
+            async for frame in generation.audio():
+                if epoch != self._epoch or effect.generation_id != self._active_generation_id:
+                    return
+                self._validate_frame(frame)
+                synthesized += frame.sample_count
+                item = _AudioItem(
+                    effect.generation_id,
+                    effect.turn_id,
+                    effect.segment,
+                    frame,
+                    synthesized,
+                )
+                await self._record(item, PlaybackStage.SYNTHESIZED, synthesized)
+                await self._run_operation(self._outbound.put(item))
+                await self._record(item, PlaybackStage.QUEUED, synthesized)
+        except DeadlineExceeded:
+            await self._fail_generation(
+                effect.generation_id,
+                ErrorCode.DEADLINE_EXCEEDED,
+                "outbound audio deadline exceeded",
+            )
+        except Exception:
+            await self._fail_generation(
+                effect.generation_id,
+                ErrorCode.UNAVAILABLE,
+                "speech synthesis failed",
+            )
+        finally:
+            if generation is not None:
+                await self._run_operation(generation.aclose())
+            if self._active_tts is generation:
+                self._active_tts = None
+
+    async def _finish(self, effect: FinishGeneration) -> None:
+        if effect.generation_id != self._active_generation_id:
+            return
+        completed = asyncio.get_running_loop().create_future()
+        await self._run_operation(
+            self._outbound.put(_PlaybackBarrier(effect.generation_id, completed))
+        )
+        await self._run_operation(completed)
+        if effect.generation_id == self._active_generation_id:
+            self._active_generation_id = None
+            self._active_turn_id = None
+            await self._report_termination(
+                GenerationTerminated(effect.generation_id, GenerationOutcome.COMPLETED)
+            )
+
+    async def _cancel(self, effect: CancelGeneration) -> None:
+        self._epoch += 1
+        active_tts = self._active_tts
+        self._active_generation_id = None
+        self._active_turn_id = None
+        if active_tts is not None:
+            await self._run_operation(active_tts.cancel())
+        await self._outbound.clear()
+        self._drain_operations()
+        if effect.outcome is GenerationOutcome.REPLACED:
+            self._emit_effect(
+                EmitGenerationOutcome(
+                    effect.generation_id,
+                    effect.turn_id,
+                    effect.outcome,
+                    None,
+                )
+            )
+        else:
+            await self._report_termination(
+                GenerationTerminated(effect.generation_id, effect.outcome)
+            )
+
+    async def _fail_generation(
+        self,
+        generation_id: GenerationId,
+        code: ErrorCode,
+        message: str,
+    ) -> None:
+        if generation_id != self._active_generation_id:
+            return
+        self._epoch += 1
+        active_tts = self._active_tts
+        self._active_generation_id = None
+        self._active_turn_id = None
+        if active_tts is not None:
+            await self._run_operation(active_tts.cancel())
+        await self._outbound.clear()
+        self._drain_operations()
+        await self._report_termination(
+            GenerationTerminated(
+                generation_id,
+                GenerationOutcome.FAILED,
+                ErrorInfo(
+                    error_id=ErrorId(self._identifiers.next_uuid()),
+                    code=code,
+                    message=message,
+                    scope=ErrorScope.GENERATION,
+                    retryable=False,
+                ),
+            )
+        )
+
+    async def _record(
+        self,
+        item: _AudioItem,
+        stage: PlaybackStage,
+        samples: int,
+        *,
+        played: int = 0,
+    ) -> None:
+        await self._run_operation(
+            self._ledger.append(
+                PlaybackLedgerRecord(
+                    session_id=self._session_id,
+                    turn_id=item.turn_id,
+                    generation_id=item.generation_id,
+                    segment=item.segment,
+                    stage=stage,
+                    recorded_at_ns=self._clock.monotonic_ns(),
+                    audio_sample_count=samples,
+                    sent_sample_count=samples
+                    if stage in (PlaybackStage.SENT, PlaybackStage.ESTIMATED_PLAYED)
+                    else 0,
+                    played_sample_count=played,
+                    accuracy=(
+                        PlaybackAccuracy.ESTIMATED_PLAYHEAD
+                        if stage is PlaybackStage.ESTIMATED_PLAYED
+                        else PlaybackAccuracy.UNKNOWN
+                    ),
+                )
+            )
+        )
+
+    def _validate_frame(self, frame: AudioFrame) -> None:
+        if (
+            frame.sample_rate_hz != self._output_format.sample_rate_hz
+            or frame.channels != self._output_format.channels
+            or frame.sample_format is not self._output_format.sample_format
+        ):
+            raise ValueError("TTS audio format does not match session output format")
+
+    def _drain_operations(self) -> None:
+        while not self._operations.empty():
+            self._operations.get_nowait()
+
+    async def _run_operation[T](self, operation: Awaitable[T]) -> T:
+        return await run_with_deadline(
+            operation,
+            clock=self._clock,
+            deadline=Deadline.after(self._clock, self._operation_timeout_ns),
+        )
+
+
+__all__ = ("PlaybackRuntime",)

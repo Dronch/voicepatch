@@ -14,6 +14,7 @@ from voicepatch.contracts import (
     ErrorInfo,
     ErrorScope,
     EventId,
+    GenerationOutcomeEvent,
     NegotiatedCapabilities,
     SessionClosedEvent,
     SessionContext,
@@ -61,9 +62,11 @@ from .audio_input import AudioInputFailure, InboundAudioDataPlane
 from .commands import CommandProcessor
 from .config import SessionRuntimeConfig
 from .control_queue import BoundedControlQueue, ControlQueueFull
+from .playback import PlaybackRuntime
 from .reducer import (
     BackendConnected,
     CancelGeneration,
+    EmitGenerationOutcome,
     EmitSessionClosed,
     EmitSessionStarted,
     EmitSpeechPaused,
@@ -71,6 +74,7 @@ from .reducer import (
     EmitSpeechStarted,
     EmitUtteranceCommitted,
     FinishGeneration,
+    GenerationTerminated,
     ReducerEffect,
     ReducerInput,
     SessionActivated,
@@ -211,6 +215,7 @@ class SessionRuntime:
             dependencies.clock,
             dependencies.identifiers,
         )
+        self._playback: PlaybackRuntime | None = None
         self._handles: _SessionHandles | None = None
         self._pending_shutdown: SessionTerminated | None = None
         self._started = asyncio.Event()
@@ -346,6 +351,20 @@ class SessionRuntime:
             self._report_stt_discontinuity,
             lambda: self._state.output.phase is not OutputPhase.IDLE,
         )
+        self._playback = PlaybackRuntime(
+            self._context.session_id,
+            self._config.output_audio_format,
+            self._config.outbound_audio_queue_capacity_ms,
+            self._config.operation_timeout_ms,
+            self._config.control_queue_capacity,
+            handles.tts,
+            self._dependencies.transport,
+            self._dependencies.ledger_store,
+            self._dependencies.clock,
+            self._dependencies.identifiers,
+            self._report_generation_termination,
+            self._enqueue_effect,
+        )
         try:
             async with asyncio.TaskGroup() as task_group:
                 control = task_group.create_task(
@@ -376,6 +395,14 @@ class SessionRuntime:
                     self._read_backend_commands(handles.backend),
                     name=f"voicepatch:{self._context.session_id}:backend-commands",
                 )
+                generation_worker = task_group.create_task(
+                    self._playback.run_generation_worker(),
+                    name=f"voicepatch:{self._context.session_id}:generation",
+                )
+                playback_worker = task_group.create_task(
+                    self._playback.run_playback_worker(),
+                    name=f"voicepatch:{self._context.session_id}:playback",
+                )
                 draining = task_group.create_task(
                     self._draining.wait(),
                     name=f"voicepatch:{self._context.session_id}:draining",
@@ -389,14 +416,26 @@ class SessionRuntime:
                 await _cancel_and_wait(reader)
                 backend_commands.cancel()
                 await _cancel_and_wait(backend_commands)
+                await self._require_playback().shutdown()
                 await run_with_deadline(
-                    asyncio.gather(vad, stt, transcript_events, control, effects),
+                    asyncio.gather(
+                        vad,
+                        stt,
+                        transcript_events,
+                        control,
+                        effects,
+                        self._require_playback().wait_generation_idle(),
+                    ),
                     clock=self._dependencies.clock,
                     deadline=Deadline.after(
                         self._dependencies.clock,
                         self._config.shutdown_timeout_ms * 1_000_000,
                     ),
                 )
+                generation_worker.cancel()
+                playback_worker.cancel()
+                await _cancel_and_wait(generation_worker)
+                await _cancel_and_wait(playback_worker)
         except* Exception as errors:
             raise SessionRuntimeError("session task failed") from errors
 
@@ -425,6 +464,9 @@ class SessionRuntime:
     async def _read_backend_commands(self, backend: BackendSession) -> None:
         async for command in backend.commands():
             await self._control_queue.put(_BackendCommandReceived(command))
+
+    async def _report_generation_termination(self, event: GenerationTerminated) -> None:
+        await self._control_queue.put(event)
 
     async def _run_control_actor(self) -> None:
         self._apply(BackendConnected())
@@ -512,6 +554,7 @@ class SessionRuntime:
         if isinstance(
             effect, (StartGeneration, CancelGeneration, SynthesizeSegment, FinishGeneration)
         ):
+            await self._require_playback().apply(effect)
             return
         event: BackendEvent
         if isinstance(effect, EmitSessionStarted):
@@ -563,6 +606,16 @@ class SessionRuntime:
                 speech_started_at_ns=effect.speech_started_at_ns,
                 speech_ended_at_ns=effect.speech_ended_at_ns,
                 language=effect.language,
+            )
+        elif isinstance(effect, EmitGenerationOutcome):
+            event = GenerationOutcomeEvent(
+                event_id=EventId(self._dependencies.identifiers.next_uuid()),
+                session_id=self._context.session_id,
+                occurred_at_ns=self._dependencies.clock.monotonic_ns(),
+                turn_id=effect.turn_id,
+                generation_id=effect.generation_id,
+                outcome=effect.outcome,
+                error=effect.error,
             )
         else:
             raise SessionEffectError(f"unsupported session effect: {type(effect).__name__}")
@@ -643,6 +696,11 @@ class SessionRuntime:
         if self._handles is None:
             raise SessionRuntimeError("session handles are not open")
         return self._handles
+
+    def _require_playback(self) -> PlaybackRuntime:
+        if self._playback is None:
+            raise SessionRuntimeError("playback runtime is not initialized")
+        return self._playback
 
 
 async def _cancel_and_wait(task: asyncio.Future[Any]) -> None:
