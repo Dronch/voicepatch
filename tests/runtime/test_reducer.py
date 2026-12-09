@@ -10,6 +10,8 @@ from voicepatch.contracts import (
     GenerationSegmentCommand,
     GenerationStartCommand,
     MessageId,
+    PlaybackAccuracy,
+    PlaybackOutcome,
     SegmentId,
     SessionId,
     SessionOutcome,
@@ -22,6 +24,7 @@ from voicepatch.runtime.reducer import (
     BackendConnected,
     CancelGeneration,
     EmitGenerationOutcome,
+    EmitPlaybackOutcome,
     EmitSessionStarted,
     EmitSpeechPaused,
     EmitSpeechResumed,
@@ -29,6 +32,8 @@ from voicepatch.runtime.reducer import (
     EmitUtteranceCommitted,
     FinishGeneration,
     GenerationTerminated,
+    InterruptGeneration,
+    PlaybackInterruption,
     SessionActivated,
     SessionDrainRequested,
     SessionTerminated,
@@ -116,6 +121,54 @@ def test_speech_transitions_return_to_idle_after_commit() -> None:
     assert paused.effects == (EmitSpeechPaused(utterance_id),)
     assert resumed.effects == (EmitSpeechResumed(utterance_id),)
     assert committed.effects == ()
+
+
+def test_confirmed_barge_in_cancels_output_and_reports_played_prefix() -> None:
+    state = _active_state()
+    start = _start_command(state)
+    started_generation = reduce_session(state, start)
+    utterance_id = UtteranceId(uuid4())
+
+    interrupted = reduce_session(
+        started_generation.state,
+        SpeechStarted(utterance_id, barge_in=True),
+    )
+    terminated = reduce_session(
+        interrupted.state,
+        GenerationTerminated(
+            start.generation_id,
+            GenerationOutcome.CANCELLED,
+            interruption=PlaybackInterruption(
+                played_sample_count=480,
+                accuracy=PlaybackAccuracy.ESTIMATED_PLAYHEAD,
+            ),
+        ),
+    )
+
+    assert interrupted.state.user_speech.phase is UserSpeechPhase.SPEAKING
+    assert interrupted.state.output.phase is OutputPhase.CANCELLING
+    assert interrupted.effects == (
+        InterruptGeneration(start.generation_id, start.turn_id),
+        EmitSpeechStarted(utterance_id),
+    )
+    assert terminated.state.output.phase is OutputPhase.IDLE
+    assert terminated.effects == (
+        EmitPlaybackOutcome(
+            generation_id=start.generation_id,
+            turn_id=start.turn_id,
+            outcome=PlaybackOutcome.INTERRUPTED,
+            played_segment_id=None,
+            played_content=None,
+            played_sample_count=480,
+            accuracy=PlaybackAccuracy.ESTIMATED_PLAYHEAD,
+        ),
+        EmitGenerationOutcome(
+            start.generation_id,
+            start.turn_id,
+            GenerationOutcome.CANCELLED,
+            None,
+        ),
+    )
 
 
 def test_transcript_commit_emits_materialized_utterance() -> None:

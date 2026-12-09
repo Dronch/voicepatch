@@ -16,6 +16,7 @@ from voicepatch.contracts import (
     EventId,
     GenerationOutcomeEvent,
     NegotiatedCapabilities,
+    PlaybackOutcomeEvent,
     SessionClosedEvent,
     SessionContext,
     SessionOutcome,
@@ -67,6 +68,7 @@ from .reducer import (
     BackendConnected,
     CancelGeneration,
     EmitGenerationOutcome,
+    EmitPlaybackOutcome,
     EmitSessionClosed,
     EmitSessionStarted,
     EmitSpeechPaused,
@@ -75,6 +77,7 @@ from .reducer import (
     EmitUtteranceCommitted,
     FinishGeneration,
     GenerationTerminated,
+    InterruptGeneration,
     ReducerEffect,
     ReducerInput,
     SessionActivated,
@@ -552,7 +555,14 @@ class SessionRuntime:
             await self._dependencies.event_journal.append(effect.result)
             return
         if isinstance(
-            effect, (StartGeneration, CancelGeneration, SynthesizeSegment, FinishGeneration)
+            effect,
+            (
+                StartGeneration,
+                CancelGeneration,
+                InterruptGeneration,
+                SynthesizeSegment,
+                FinishGeneration,
+            ),
         ):
             await self._require_playback().apply(effect)
             return
@@ -617,6 +627,20 @@ class SessionRuntime:
                 outcome=effect.outcome,
                 error=effect.error,
             )
+        elif isinstance(effect, EmitPlaybackOutcome):
+            event = PlaybackOutcomeEvent(
+                event_id=EventId(self._dependencies.identifiers.next_uuid()),
+                session_id=self._context.session_id,
+                occurred_at_ns=self._dependencies.clock.monotonic_ns(),
+                turn_id=effect.turn_id,
+                generation_id=effect.generation_id,
+                outcome=effect.outcome,
+                played_segment_id=effect.played_segment_id,
+                played_content=effect.played_content,
+                played_sample_count=effect.played_sample_count,
+                accuracy=effect.accuracy,
+                error=effect.error,
+            )
         else:
             raise SessionEffectError(f"unsupported session effect: {type(effect).__name__}")
         await handles.backend.send_event(event)
@@ -629,7 +653,7 @@ class SessionRuntime:
         ):
             return
         if isinstance(event, TurnSpeechStarted):
-            self._apply(SpeechStarted(event.utterance_id))
+            self._apply(SpeechStarted(event.utterance_id, barge_in=event.barge_in))
         elif isinstance(event, TurnSpeechPaused):
             self._apply(SpeechPaused(event.utterance_id))
         elif isinstance(event, TurnSpeechResumed):

@@ -10,6 +10,9 @@ from voicepatch.contracts import (
     GenerationOutcome,
     GenerationSegmentCommand,
     GenerationStartCommand,
+    PlaybackAccuracy,
+    PlaybackOutcome,
+    SegmentId,
     SessionId,
     SessionOutcome,
     SpeechSegment,
@@ -66,6 +69,7 @@ class BackendClosed:
 @dataclass(frozen=True, slots=True)
 class SpeechStarted:
     utterance_id: UtteranceId
+    barge_in: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,13 +111,28 @@ class UtteranceCommitted:
 
 
 @dataclass(frozen=True, slots=True)
+class PlaybackInterruption:
+    played_segment_id: SegmentId | None = None
+    played_content: str | None = None
+    played_sample_count: int = 0
+    accuracy: PlaybackAccuracy = PlaybackAccuracy.UNKNOWN
+
+    def __post_init__(self) -> None:
+        if self.played_sample_count < 0:
+            raise ValueError("played_sample_count must be non-negative")
+
+
+@dataclass(frozen=True, slots=True)
 class GenerationTerminated:
     generation_id: GenerationId
     outcome: GenerationOutcome
     error: ErrorInfo | None = None
+    interruption: PlaybackInterruption | None = None
 
     def __post_init__(self) -> None:
         _validate_outcome_error(self.outcome is GenerationOutcome.FAILED, self.error)
+        if self.interruption is not None and self.outcome is not GenerationOutcome.CANCELLED:
+            raise ValueError("playback interruption requires a cancelled generation")
 
 
 type ReducerInput = (
@@ -199,11 +218,29 @@ class FinishGeneration:
 
 
 @dataclass(frozen=True, slots=True)
+class InterruptGeneration:
+    generation_id: GenerationId
+    turn_id: TurnId
+
+
+@dataclass(frozen=True, slots=True)
 class EmitGenerationOutcome:
     generation_id: GenerationId
     turn_id: TurnId
     outcome: GenerationOutcome
     error: ErrorInfo | None
+
+
+@dataclass(frozen=True, slots=True)
+class EmitPlaybackOutcome:
+    generation_id: GenerationId
+    turn_id: TurnId
+    outcome: PlaybackOutcome
+    played_segment_id: SegmentId | None
+    played_content: str | None
+    played_sample_count: int
+    accuracy: PlaybackAccuracy
+    error: ErrorInfo | None = None
 
 
 type ReducerEffect = (
@@ -217,7 +254,9 @@ type ReducerEffect = (
     | CancelGeneration
     | SynthesizeSegment
     | FinishGeneration
+    | InterruptGeneration
     | EmitGenerationOutcome
+    | EmitPlaybackOutcome
 )
 
 
@@ -347,10 +386,19 @@ def _start_speech(state: SessionState, input: SpeechStarted) -> ReducerResult:
     if state.user_speech.phase is not UserSpeechPhase.IDLE:
         return _invalid_speech_transition(state, "user speech is already active")
     next_speech = UserSpeechState(UserSpeechPhase.SPEAKING, input.utterance_id)
-    return _accept(
-        replace(state, user_speech=next_speech),
-        EmitSpeechStarted(input.utterance_id),
-    )
+    next_state = replace(state, user_speech=next_speech)
+    active = state.output.generation
+    if input.barge_in and active is not None and state.output.phase is not OutputPhase.CANCELLING:
+        next_state = replace(
+            next_state,
+            output=replace(state.output, phase=OutputPhase.CANCELLING),
+        )
+        return _accept(
+            next_state,
+            InterruptGeneration(active.generation_id, active.turn_id),
+            EmitSpeechStarted(input.utterance_id),
+        )
+    return _accept(next_state, EmitSpeechStarted(input.utterance_id))
 
 
 def _pause_speech(state: SessionState, input: SpeechPaused) -> ReducerResult:
@@ -502,15 +550,28 @@ def _terminate_generation(state: SessionState, input: GenerationTerminated) -> R
         and state.output.phase is not OutputPhase.FINISHING
     ):
         return _reject_generation(state, "generation cannot complete before finish")
-    return _accept(
-        replace(state, output=OutputState()),
+    effects: list[ReducerEffect] = []
+    if input.interruption is not None:
+        effects.append(
+            EmitPlaybackOutcome(
+                generation_id=active.generation_id,
+                turn_id=active.turn_id,
+                outcome=PlaybackOutcome.INTERRUPTED,
+                played_segment_id=input.interruption.played_segment_id,
+                played_content=input.interruption.played_content,
+                played_sample_count=input.interruption.played_sample_count,
+                accuracy=input.interruption.accuracy,
+            )
+        )
+    effects.append(
         EmitGenerationOutcome(
             active.generation_id,
             active.turn_id,
             input.outcome,
             input.error,
-        ),
+        )
     )
+    return _accept(replace(state, output=OutputState()), *effects)
 
 
 def _validate_generation_command(
@@ -601,6 +662,7 @@ __all__ = (
     "BackendDisconnected",
     "CancelGeneration",
     "EmitGenerationOutcome",
+    "EmitPlaybackOutcome",
     "EmitSessionClosed",
     "EmitSessionStarted",
     "EmitSpeechPaused",
@@ -609,6 +671,8 @@ __all__ = (
     "EmitUtteranceCommitted",
     "FinishGeneration",
     "GenerationTerminated",
+    "InterruptGeneration",
+    "PlaybackInterruption",
     "ReducerEffect",
     "ReducerInput",
     "ReducerRejection",

@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -34,6 +35,8 @@ from .reducer import (
     EmitGenerationOutcome,
     FinishGeneration,
     GenerationTerminated,
+    InterruptGeneration,
+    PlaybackInterruption,
     StartGeneration,
     SynthesizeSegment,
 )
@@ -55,7 +58,24 @@ class _PlaybackBarrier:
     completed: asyncio.Future[None]
 
 
-type _PlaybackItem = _AudioItem | _PlaybackBarrier
+@dataclass(frozen=True, slots=True)
+class _SegmentBarrier:
+    generation_id: GenerationId
+    turn_id: TurnId
+    segment: SpeechSegment
+    synthesized_sample_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class _PlayedPrefix:
+    generation_id: GenerationId
+    segment: SpeechSegment
+    sample_count: int
+    content: str | None
+    accuracy: PlaybackAccuracy
+
+
+type _PlaybackItem = _AudioItem | _SegmentBarrier | _PlaybackBarrier
 type _GenerationOperation = SynthesizeSegment | FinishGeneration
 
 
@@ -131,16 +151,30 @@ class PlaybackRuntime:
         self._active_generation_id: GenerationId | None = None
         self._active_turn_id: TurnId | None = None
         self._active_tts: TTSGeneration | None = None
+        self._active_send: asyncio.Task[None] | None = None
+        self._active_send_generation_id: GenerationId | None = None
+        self._active_send_item: _AudioItem | None = None
+        self._played_prefix: _PlayedPrefix | None = None
         self._epoch = 0
 
     async def apply(
         self,
-        effect: StartGeneration | CancelGeneration | SynthesizeSegment | FinishGeneration,
+        effect: (
+            StartGeneration
+            | CancelGeneration
+            | InterruptGeneration
+            | SynthesizeSegment
+            | FinishGeneration
+        ),
     ) -> None:
         if isinstance(effect, StartGeneration):
             self._active_generation_id = effect.generation_id
             self._active_turn_id = effect.turn_id
+            self._played_prefix = None
             self._epoch += 1
+            return
+        if isinstance(effect, InterruptGeneration):
+            await self._interrupt(effect)
             return
         if isinstance(effect, CancelGeneration):
             await self._cancel(effect)
@@ -180,10 +214,31 @@ class PlaybackRuntime:
                 if not item.completed.done():
                     item.completed.set_result(None)
                 continue
+            if isinstance(item, _SegmentBarrier):
+                if (
+                    item.generation_id == self._active_generation_id
+                    and item.synthesized_sample_count > 0
+                ):
+                    self._played_prefix = _PlayedPrefix(
+                        generation_id=item.generation_id,
+                        segment=item.segment,
+                        sample_count=item.synthesized_sample_count,
+                        content=item.segment.content,
+                        accuracy=PlaybackAccuracy.SEGMENT_BOUNDARY,
+                    )
+                continue
             if item.generation_id != self._active_generation_id:
                 continue
+            send_task = asyncio.create_task(self._transport.send_audio(item.frame))
+            self._active_send = send_task
+            self._active_send_generation_id = item.generation_id
+            self._active_send_item = item
             try:
-                await self._run_operation(self._transport.send_audio(item.frame))
+                await self._run_operation(send_task)
+            except asyncio.CancelledError:
+                if item.generation_id != self._active_generation_id:
+                    continue
+                raise
             except DeadlineExceeded:
                 await self._fail_generation(
                     item.generation_id,
@@ -198,6 +253,20 @@ class PlaybackRuntime:
                     "media transport failed",
                 )
                 continue
+            finally:
+                if self._active_send is send_task:
+                    self._active_send = None
+                    self._active_send_generation_id = None
+                    self._active_send_item = None
+            if item.generation_id != self._active_generation_id:
+                continue
+            self._played_prefix = _PlayedPrefix(
+                generation_id=item.generation_id,
+                segment=item.segment,
+                sample_count=item.cumulative_sample_count,
+                content=None,
+                accuracy=PlaybackAccuracy.ESTIMATED_PLAYHEAD,
+            )
             await self._record(item, PlaybackStage.SENT, item.cumulative_sample_count)
             await self._record(
                 item,
@@ -251,6 +320,17 @@ class PlaybackRuntime:
                 await self._record(item, PlaybackStage.SYNTHESIZED, synthesized)
                 await self._run_operation(self._outbound.put(item))
                 await self._record(item, PlaybackStage.QUEUED, synthesized)
+            if epoch == self._epoch and effect.generation_id == self._active_generation_id:
+                await self._run_operation(
+                    self._outbound.put(
+                        _SegmentBarrier(
+                            effect.generation_id,
+                            effect.turn_id,
+                            effect.segment,
+                            synthesized,
+                        )
+                    )
+                )
         except DeadlineExceeded:
             await self._fail_generation(
                 effect.generation_id,
@@ -307,6 +387,76 @@ class PlaybackRuntime:
                 GenerationTerminated(effect.generation_id, effect.outcome)
             )
 
+    async def _interrupt(self, effect: InterruptGeneration) -> None:
+        if effect.generation_id != self._active_generation_id:
+            return
+        self._epoch += 1
+        active_tts = self._active_tts
+        completed_send_item = self._completed_send_item(effect.generation_id)
+        self._active_generation_id = None
+        self._active_turn_id = None
+        await self._outbound.clear()
+        self._drain_operations()
+        operations: list[Awaitable[None]] = [self._transport.break_playback()]
+        if active_tts is not None:
+            operations.append(active_tts.cancel())
+        if (
+            self._active_send is not None
+            and self._active_send_generation_id == effect.generation_id
+        ):
+            operations.append(self._cancel_send(self._active_send))
+        results = await asyncio.gather(
+            *(self._capture_operation(operation) for operation in operations)
+        )
+        failure = next((result for result in results if result is not None), None)
+        if failure is not None:
+            code = (
+                ErrorCode.DEADLINE_EXCEEDED
+                if isinstance(failure, DeadlineExceeded)
+                else ErrorCode.UNAVAILABLE
+            )
+            await self._report_failure(effect.generation_id, code, "playback interruption failed")
+            return
+        prefix = self._played_prefix
+        if completed_send_item is not None and (
+            prefix is None
+            or prefix.segment.segment_id != completed_send_item.segment.segment_id
+            or prefix.sample_count < completed_send_item.cumulative_sample_count
+        ):
+            prefix = _PlayedPrefix(
+                generation_id=completed_send_item.generation_id,
+                segment=completed_send_item.segment,
+                sample_count=completed_send_item.cumulative_sample_count,
+                content=None,
+                accuracy=PlaybackAccuracy.ESTIMATED_PLAYHEAD,
+            )
+            await self._record(
+                completed_send_item,
+                PlaybackStage.SENT,
+                completed_send_item.cumulative_sample_count,
+            )
+            await self._record(
+                completed_send_item,
+                PlaybackStage.ESTIMATED_PLAYED,
+                completed_send_item.cumulative_sample_count,
+                played=completed_send_item.cumulative_sample_count,
+            )
+        interruption = PlaybackInterruption()
+        if prefix is not None and prefix.generation_id == effect.generation_id:
+            interruption = PlaybackInterruption(
+                played_segment_id=prefix.segment.segment_id,
+                played_content=prefix.content,
+                played_sample_count=prefix.sample_count,
+                accuracy=prefix.accuracy,
+            )
+        await self._report_termination(
+            GenerationTerminated(
+                effect.generation_id,
+                GenerationOutcome.CANCELLED,
+                interruption=interruption,
+            )
+        )
+
     async def _fail_generation(
         self,
         generation_id: GenerationId,
@@ -323,6 +473,14 @@ class PlaybackRuntime:
             await self._run_operation(active_tts.cancel())
         await self._outbound.clear()
         self._drain_operations()
+        await self._report_failure(generation_id, code, message)
+
+    async def _report_failure(
+        self,
+        generation_id: GenerationId,
+        code: ErrorCode,
+        message: str,
+    ) -> None:
         await self._report_termination(
             GenerationTerminated(
                 generation_id,
@@ -336,6 +494,32 @@ class PlaybackRuntime:
                 ),
             )
         )
+
+    async def _capture_operation(self, operation: Awaitable[None]) -> Exception | None:
+        try:
+            await self._run_operation(operation)
+        except Exception as error:
+            return error
+        return None
+
+    async def _cancel_send(self, task: asyncio.Task[None]) -> None:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    def _completed_send_item(self, generation_id: GenerationId) -> _AudioItem | None:
+        task = self._active_send
+        item = self._active_send_item
+        if (
+            task is None
+            or item is None
+            or item.generation_id != generation_id
+            or not task.done()
+            or task.cancelled()
+            or task.exception() is not None
+        ):
+            return None
+        return item
 
     async def _record(
         self,
