@@ -1,0 +1,44 @@
+[changelog]
+header = ""
+body = """
+{% if commits | length == 0 -%}
+No user-facing changes.
+{% else -%}
+{% for group, commits in commits | group_by(attribute="group") -%}
+### {{ group | striptags | trim }}
+
+{% for commit in commits -%}
+- {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{% if commit.breaking %}**Breaking:** {% endif %}{{ commit.message | upper_first }}
+{% endfor %}
+{% endfor -%}
+{% endif -%}
+"""
+footer = ""
+trim = true
+render_always = true
+
+[git]
+conventional_commits = true
+filter_unconventional = false
+require_conventional = true
+split_commits = false
+commit_parsers = [
+    { message = "^Initial commit$", skip = true },
+    { message = "^fix\\(security\\)", group = "<!-- 0 -->Security" },
+    { message = "^feat", group = "<!-- 1 -->Features" },
+    { message = "^fix", group = "<!-- 2 -->Bug Fixes" },
+    { message = "^perf", group = "<!-- 3 -->Performance" },
+    { message = "^refactor", group = "<!-- 4 -->Refactoring" },
+    { message = "^docs", skip = true },
+    { message = "^test", skip = true },
+    { message = "^build", skip = true },
+    { message = "^ci", skip = true },
+    { message = "^chore", skip = true },
+]
+protect_breaking_commits = true
+filter_commits = false
+fail_on_unmatched_commit = true
+tag_pattern = "^v[0-9].*"
+topo_order = false
+topo_order_commits = true
+sort_commits = "oldest"
