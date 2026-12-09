@@ -31,6 +31,7 @@ class InboundAudioDataPlane:
         turn_manager: TurnManager,
         report_failure: Callable[[AudioInputFailure], Awaitable[None]],
         report_turn_event: Callable[[TurnEvent], Awaitable[None]],
+        report_stt_discontinuity: Callable[[], Awaitable[None]],
         output_active: Callable[[], bool],
     ) -> None:
         self._transport = transport
@@ -41,6 +42,7 @@ class InboundAudioDataPlane:
         self._turn_manager = turn_manager
         self._report_failure = report_failure
         self._report_turn_event = report_turn_event
+        self._report_stt_discontinuity = report_stt_discontinuity
         self._output_active = output_active
         self._vad_queue = InboundAudioQueue(
             config.input_audio_format,
@@ -112,6 +114,8 @@ class InboundAudioDataPlane:
         try:
             while True:
                 frame = await self._stt_queue.get()
+                if frame.discontinuity:
+                    await self._report_stt_discontinuity()
                 await self._run_operation(self._stt.write(frame))
         except AudioQueueClosed:
             await self._run_operation(self._stt.finish_input())

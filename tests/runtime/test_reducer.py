@@ -38,6 +38,7 @@ from voicepatch.runtime.reducer import (
     StartGeneration,
     SynthesizeSegment,
     UtteranceCommitted,
+    UtteranceTranscript,
     reduce_session,
 )
 from voicepatch.runtime.state import (
@@ -114,7 +115,39 @@ def test_speech_transitions_return_to_idle_after_commit() -> None:
     assert started.effects == (EmitSpeechStarted(utterance_id),)
     assert paused.effects == (EmitSpeechPaused(utterance_id),)
     assert resumed.effects == (EmitSpeechResumed(utterance_id),)
-    assert committed.effects == (EmitUtteranceCommitted(utterance_id),)
+    assert committed.effects == ()
+
+
+def test_transcript_commit_emits_materialized_utterance() -> None:
+    state = _active_state()
+    utterance_id = UtteranceId(uuid4())
+    started = reduce_session(state, SpeechStarted(utterance_id))
+    transcript = UtteranceCommitted(
+        utterance_id=utterance_id,
+        transcript=UtteranceTranscript(
+            text="Hello",
+            final_revision=2,
+            speech_started_at_ns=10,
+            speech_ended_at_ns=20,
+            committed_at_ns=30,
+            language="en",
+        ),
+    )
+
+    committed = reduce_session(started.state, transcript)
+
+    assert committed.state.user_speech.phase is UserSpeechPhase.IDLE
+    assert committed.effects == (
+        EmitUtteranceCommitted(
+            utterance_id=utterance_id,
+            text="Hello",
+            final_revision=2,
+            speech_started_at_ns=10,
+            speech_ended_at_ns=20,
+            committed_at_ns=30,
+            language="en",
+        ),
+    )
 
 
 def test_new_output_is_rejected_while_draining() -> None:

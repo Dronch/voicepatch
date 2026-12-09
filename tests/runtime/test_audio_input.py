@@ -21,6 +21,9 @@ from voicepatch.contracts import (
     SessionContext,
     SessionId,
     SpeechObservation,
+    TranscriptEvent,
+    TranscriptKind,
+    UserUtteranceCommittedEvent,
 )
 from voicepatch.testing import (
     AsyncGate,
@@ -57,6 +60,7 @@ def _config(
     *,
     capacity_ms: int = 100,
     max_overflows: int = 3,
+    transcript_capacity_chars: int = 4_096,
 ) -> SessionRuntimeConfig:
     return SessionRuntimeConfig(
         input_audio_format=AUDIO_FORMAT,
@@ -69,6 +73,7 @@ def _config(
         utterance_endpoint_ms=700,
         pre_roll_ms=min(40, capacity_ms),
         control_queue_capacity=16,
+        transcript_buffer_capacity_chars=transcript_capacity_chars,
         inbound_audio_queue_capacity_ms=capacity_ms,
         outbound_audio_queue_capacity_ms=400,
         max_consecutive_audio_overflows=max_overflows,
@@ -91,6 +96,7 @@ def _runtime(
     config: SessionRuntimeConfig,
     *,
     stream_end: AsyncOperationScenario | None = None,
+    transcript_events: tuple[TranscriptEvent, ...] = (),
 ) -> tuple[SessionRuntime, FakeBackendProvider, FakeVADProvider, FakeSTTProvider]:
     context = _context()
     backend = FakeBackendProvider()
@@ -101,7 +107,7 @@ def _runtime(
         )
         for index, probability in enumerate(probabilities)
     )
-    stt = FakeSTTProvider()
+    stt = FakeSTTProvider(AsyncStreamScenario(transcript_events))
     runtime = SessionRuntime(
         context,
         NegotiatedCapabilities(),
@@ -185,6 +191,72 @@ async def test_vad_gated_input_supplies_pre_roll_before_speech() -> None:
         "user.speech.started",
         "session.closed",
     ]
+
+
+@pytest.mark.asyncio
+async def test_acoustic_commit_materializes_accumulated_final_chunks() -> None:
+    runtime, backend, _, stt = _runtime(
+        [_frame(sequence) for sequence in range(5)],
+        [0.1, 0.9, 0.9, 0.9, 0.9],
+        _config(STTInputMode.VAD_GATED),
+        transcript_events=(
+            TranscriptEvent(
+                text="hello",
+                kind=TranscriptKind.FINAL,
+                revision=0,
+                timestamp_ns=60_000_000,
+                language="en",
+            ),
+            TranscriptEvent(
+                text="world",
+                kind=TranscriptKind.FINAL,
+                revision=1,
+                timestamp_ns=80_000_000,
+                language="en",
+            ),
+        ),
+    )
+    running = asyncio.create_task(runtime.run())
+    await runtime.wait_started()
+    await _wait_until(lambda: stt.sessions[0].input_finished)
+    await runtime.request_shutdown()
+    await running
+
+    committed = [
+        event
+        for event in backend.sessions[0].sent_events
+        if isinstance(event, UserUtteranceCommittedEvent)
+    ]
+    assert len(committed) == 1
+    assert committed[0].text == "hello world"
+    assert committed[0].final_revision == 1
+    assert committed[0].language == "en"
+
+
+@pytest.mark.asyncio
+async def test_transcript_buffer_overflow_fails_the_session() -> None:
+    runtime, backend, _, _ = _runtime(
+        [],
+        [],
+        _config(STTInputMode.CONTINUOUS, transcript_capacity_chars=5),
+        transcript_events=(
+            TranscriptEvent(
+                text="too long",
+                kind=TranscriptKind.FINAL,
+                revision=0,
+                timestamp_ns=0,
+            ),
+        ),
+    )
+
+    state = await runtime.run()
+
+    closed = backend.sessions[0].sent_events[-1]
+    assert state.terminal_error is not None
+    assert state.terminal_error.code is ErrorCode.RESOURCE_EXHAUSTED
+    assert closed.type == "session.closed"
+    assert closed.error is not None
+    assert closed.error.code is ErrorCode.RESOURCE_EXHAUSTED
 
 
 @pytest.mark.asyncio

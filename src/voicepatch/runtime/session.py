@@ -17,9 +17,11 @@ from voicepatch.contracts import (
     SessionContext,
     SessionOutcome,
     SessionStartedEvent,
+    TranscriptEvent,
     UserSpeechPausedEvent,
     UserSpeechResumedEvent,
     UserSpeechStartedEvent,
+    UserUtteranceCommittedEvent,
 )
 from voicepatch.ports import (
     BackendProvider,
@@ -73,10 +75,12 @@ from .reducer import (
     SpeechResumed,
     SpeechStarted,
     UtteranceCommitted,
+    UtteranceTranscript,
     reduce_session,
 )
 from .state import OutputPhase, SessionLifecycle, SessionState, UserSpeechPhase
 from .timing import Deadline, run_with_deadline
+from .transcripts import TranscriptAssembler, TranscriptBufferFull
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,12 +126,28 @@ class _TurnEventReceived:
 
 
 @dataclass(frozen=True, slots=True)
+class _TranscriptReceived:
+    event: TranscriptEvent
+
+
+@dataclass(frozen=True, slots=True)
+class _STTDiscontinuity:
+    pass
+
+
+@dataclass(frozen=True, slots=True)
 class _StopEffects:
     pass
 
 
 type _ControlMessage = (
-    ReducerInput | _ShutdownRequested | _EffectSucceeded | _EffectFailed | _TurnEventReceived
+    ReducerInput
+    | _ShutdownRequested
+    | _EffectSucceeded
+    | _EffectFailed
+    | _TurnEventReceived
+    | _TranscriptReceived
+    | _STTDiscontinuity
 )
 type _EffectMessage = ReducerEffect | _StopEffects
 
@@ -159,6 +179,7 @@ class SessionRuntime:
         self._state = SessionState.initial(context.session_id)
         self._control_queue = BoundedControlQueue[_ControlMessage](config.control_queue_capacity)
         self._effect_queue = BoundedControlQueue[_EffectMessage](config.control_queue_capacity)
+        self._transcripts = TranscriptAssembler(config.transcript_buffer_capacity_chars)
         self._handles: _SessionHandles | None = None
         self._pending_shutdown: SessionTerminated | None = None
         self._started = asyncio.Event()
@@ -291,6 +312,7 @@ class SessionRuntime:
             turn_manager,
             self._report_audio_input_failure,
             self._report_turn_event,
+            self._report_stt_discontinuity,
             lambda: self._state.output.phase is not OutputPhase.IDLE,
         )
         try:
@@ -315,6 +337,10 @@ class SessionRuntime:
                     audio_input.process_stt(),
                     name=f"voicepatch:{self._context.session_id}:stt",
                 )
+                transcript_events = task_group.create_task(
+                    self._read_stt_events(handles.stt),
+                    name=f"voicepatch:{self._context.session_id}:stt-events",
+                )
                 draining = task_group.create_task(
                     self._draining.wait(),
                     name=f"voicepatch:{self._context.session_id}:draining",
@@ -327,7 +353,7 @@ class SessionRuntime:
                 reader.cancel()
                 await _cancel_and_wait(reader)
                 await run_with_deadline(
-                    asyncio.gather(vad, stt, control, effects),
+                    asyncio.gather(vad, stt, transcript_events, control, effects),
                     clock=self._dependencies.clock,
                     deadline=Deadline.after(
                         self._dependencies.clock,
@@ -352,6 +378,13 @@ class SessionRuntime:
     async def _report_turn_event(self, event: TurnEvent) -> None:
         await self._control_queue.put(_TurnEventReceived(event))
 
+    async def _report_stt_discontinuity(self) -> None:
+        await self._control_queue.put(_STTDiscontinuity())
+
+    async def _read_stt_events(self, stt: STTSession) -> None:
+        async for event in stt.events():
+            await self._control_queue.put(_TranscriptReceived(event))
+
     async def _run_control_actor(self) -> None:
         self._apply(BackendConnected())
         self._apply(SessionActivated())
@@ -370,15 +403,38 @@ class SessionRuntime:
                 self._apply_turn_event(message.event)
                 self._maybe_terminate()
                 continue
+            if isinstance(message, _TranscriptReceived):
+                try:
+                    self._transcripts.accept(message.event)
+                except TranscriptBufferFull:
+                    self._start_shutdown(
+                        SessionTerminated(
+                            outcome=SessionOutcome.FAILED,
+                            error=ErrorInfo(
+                                error_id=ErrorId(self._dependencies.identifiers.next_uuid()),
+                                code=ErrorCode.RESOURCE_EXHAUSTED,
+                                message="transcript buffer capacity exceeded",
+                                scope=ErrorScope.SESSION,
+                                retryable=False,
+                            ),
+                        )
+                    )
+                continue
+            if isinstance(message, _STTDiscontinuity):
+                self._transcripts.start_recognition_epoch()
+                continue
             if isinstance(message, _ShutdownRequested):
-                self._pending_shutdown = message.termination
-                if self._state.lifecycle is SessionLifecycle.ACTIVE:
-                    self._apply(SessionDrainRequested())
-                    self._draining.set()
-                self._maybe_terminate()
+                self._start_shutdown(message.termination)
                 continue
             self._apply(message)
             self._maybe_terminate()
+
+    def _start_shutdown(self, termination: SessionTerminated) -> None:
+        self._pending_shutdown = termination
+        if self._state.lifecycle is SessionLifecycle.ACTIVE:
+            self._apply(SessionDrainRequested())
+            self._draining.set()
+        self._maybe_terminate()
 
     async def _run_effect_executor(self) -> None:
         while True:
@@ -431,7 +487,20 @@ class SessionRuntime:
                 utterance_id=effect.utterance_id,
             )
         elif isinstance(effect, EmitUtteranceCommitted):
-            return
+            event = UserUtteranceCommittedEvent(
+                event_id=EventId(self._dependencies.identifiers.next_uuid()),
+                session_id=self._context.session_id,
+                occurred_at_ns=max(
+                    effect.committed_at_ns,
+                    self._dependencies.clock.monotonic_ns(),
+                ),
+                utterance_id=effect.utterance_id,
+                text=effect.text,
+                final_revision=effect.final_revision,
+                speech_started_at_ns=effect.speech_started_at_ns,
+                speech_ended_at_ns=effect.speech_ended_at_ns,
+                language=effect.language,
+            )
         else:
             raise SessionEffectError(f"unsupported session effect: {type(effect).__name__}")
         await handles.backend.send_event(event)
@@ -450,7 +519,25 @@ class SessionRuntime:
         elif isinstance(event, TurnSpeechResumed):
             self._apply(SpeechResumed(event.utterance_id))
         elif isinstance(event, TurnUtteranceCommitted):
-            self._apply(UtteranceCommitted(event.utterance_id))
+            if self._transcripts.is_duplicate_commit(event.utterance_id):
+                return
+            transcript = self._transcripts.commit(event)
+            if transcript is None:
+                self._apply(UtteranceCommitted(event.utterance_id))
+            else:
+                self._apply(
+                    UtteranceCommitted(
+                        utterance_id=transcript.utterance_id,
+                        transcript=UtteranceTranscript(
+                            text=transcript.text,
+                            final_revision=transcript.final_revision,
+                            speech_started_at_ns=transcript.speech_started_at_ns,
+                            speech_ended_at_ns=transcript.speech_ended_at_ns,
+                            committed_at_ns=transcript.committed_at_ns,
+                            language=transcript.language,
+                        ),
+                    )
+                )
 
     def _apply(self, input: ReducerInput) -> None:
         result = reduce_session(self._state, input)

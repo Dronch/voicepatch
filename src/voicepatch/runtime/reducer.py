@@ -79,8 +79,31 @@ class SpeechResumed:
 
 
 @dataclass(frozen=True, slots=True)
+class UtteranceTranscript:
+    text: str
+    final_revision: int
+    speech_started_at_ns: int
+    speech_ended_at_ns: int
+    committed_at_ns: int
+    language: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.text.strip():
+            raise ValueError("committed transcript cannot be blank")
+        if self.final_revision < 0:
+            raise ValueError("final transcript revision must be non-negative")
+        if not 0 <= self.speech_started_at_ns <= self.speech_ended_at_ns:
+            raise ValueError("speech timestamps are invalid")
+        if self.committed_at_ns < self.speech_ended_at_ns:
+            raise ValueError("transcript commit cannot precede speech end")
+        if self.language is not None and not self.language.strip():
+            raise ValueError("transcript language cannot be blank")
+
+
+@dataclass(frozen=True, slots=True)
 class UtteranceCommitted:
     utterance_id: UtteranceId
+    transcript: UtteranceTranscript | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +164,12 @@ class EmitSpeechResumed:
 @dataclass(frozen=True, slots=True)
 class EmitUtteranceCommitted:
     utterance_id: UtteranceId
+    text: str
+    final_revision: int
+    speech_started_at_ns: int
+    speech_ended_at_ns: int
+    committed_at_ns: int
+    language: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,9 +382,21 @@ def _commit_utterance(state: SessionState, input: UtteranceCommitted) -> Reducer
         return _invalid_speech_transition(state, "no active utterance can be committed")
     if state.user_speech.utterance_id != input.utterance_id:
         return _invalid_speech_transition(state, "utterance does not match active speech")
+    next_state = replace(state, user_speech=UserSpeechState())
+    transcript = input.transcript
+    if transcript is None:
+        return _accept(next_state)
     return _accept(
-        replace(state, user_speech=UserSpeechState()),
-        EmitUtteranceCommitted(input.utterance_id),
+        next_state,
+        EmitUtteranceCommitted(
+            utterance_id=input.utterance_id,
+            text=transcript.text,
+            final_revision=transcript.final_revision,
+            speech_started_at_ns=transcript.speech_started_at_ns,
+            speech_ended_at_ns=transcript.speech_ended_at_ns,
+            committed_at_ns=transcript.committed_at_ns,
+            language=transcript.language,
+        ),
     )
 
 
@@ -581,5 +622,6 @@ __all__ = (
     "StartGeneration",
     "SynthesizeSegment",
     "UtteranceCommitted",
+    "UtteranceTranscript",
     "reduce_session",
 )
