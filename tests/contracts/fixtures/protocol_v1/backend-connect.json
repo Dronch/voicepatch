@@ -1,0 +1,16 @@
+{
+  "protocol_version": 1,
+  "type": "backend.connect",
+  "capabilities": {
+    "required": {
+      "output.content.plain_text": true
+    },
+    "preferred": {
+      "events.user.transcript.partial": true
+    }
+  },
+  "subscriptions": [
+    "user.speech.started",
+    "user.transcript.partial"
+  ]
+}

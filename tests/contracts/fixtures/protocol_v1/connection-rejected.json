@@ -1,0 +1,17 @@
+{
+  "protocol_version": 1,
+  "type": "connection.rejected",
+  "error": {
+    "error_id": "66666666-6666-4666-8666-666666666666",
+    "code": "unsupported_capability",
+    "message": "required capabilities are unavailable",
+    "scope": "connection",
+    "retryable": false,
+    "retry_after_ms": null,
+    "details": {
+      "capabilities": [
+        "output.content.audio_tags"
+      ]
+    }
+  }
+}

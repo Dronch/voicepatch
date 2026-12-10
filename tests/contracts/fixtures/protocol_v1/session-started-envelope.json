@@ -1,0 +1,17 @@
+{
+  "envelope_version": 1,
+  "kind": "event",
+  "id": "44444444-4444-4444-8444-444444444444",
+  "session_id": "11111111-1111-4111-8111-111111111111",
+  "sequence": 1,
+  "causation_id": null,
+  "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+  "tracestate": null,
+  "payload": {
+    "schema_version": 1,
+    "type": "session.started",
+    "event_id": "44444444-4444-4444-8444-444444444444",
+    "session_id": "11111111-1111-4111-8111-111111111111",
+    "occurred_at_ns": 1000000
+  }
+}

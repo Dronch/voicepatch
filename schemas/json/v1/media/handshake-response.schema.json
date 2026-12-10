@@ -1,0 +1,250 @@
+{
+  "$defs": {
+    "CapabilityMap": {
+      "additionalProperties": {
+        "$ref": "#/$defs/CapabilityValue"
+      },
+      "type": "object"
+    },
+    "CapabilityValue": {
+      "$ref": "#/$defs/JsonValue"
+    },
+    "ConnectionRejectedResponse": {
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorInfo"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "type": {
+          "const": "connection.rejected",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "type",
+        "error"
+      ],
+      "title": "ConnectionRejectedResponse",
+      "type": "object"
+    },
+    "ErrorCode": {
+      "enum": [
+        "invalid_argument",
+        "protocol_error",
+        "unsupported_capability",
+        "unauthenticated",
+        "permission_denied",
+        "not_found",
+        "conflict",
+        "failed_precondition",
+        "resource_exhausted",
+        "deadline_exceeded",
+        "unavailable",
+        "cancelled",
+        "internal"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    },
+    "ErrorInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "details": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Details",
+          "type": "object"
+        },
+        "error_id": {
+          "format": "uuid",
+          "title": "Error Id",
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "retry_after_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retry After Ms"
+        },
+        "retryable": {
+          "title": "Retryable",
+          "type": "boolean"
+        },
+        "scope": {
+          "$ref": "#/$defs/ErrorScope"
+        }
+      },
+      "required": [
+        "error_id",
+        "code",
+        "message",
+        "scope",
+        "retryable"
+      ],
+      "title": "ErrorInfo",
+      "type": "object"
+    },
+    "ErrorScope": {
+      "enum": [
+        "message",
+        "generation",
+        "session",
+        "connection"
+      ],
+      "title": "ErrorScope",
+      "type": "string"
+    },
+    "JsonValue": {},
+    "MediaAcceptedResponse": {
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/NegotiatedCapabilities"
+        },
+        "connection_id": {
+          "format": "uuid",
+          "title": "Connection Id",
+          "type": "string"
+        },
+        "input_audio_format": {
+          "$ref": "#/$defs/WireAudioFormat"
+        },
+        "output_audio_format": {
+          "$ref": "#/$defs/WireAudioFormat"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "media.accepted",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "type",
+        "session_id",
+        "connection_id",
+        "input_audio_format",
+        "output_audio_format",
+        "capabilities"
+      ],
+      "title": "MediaAcceptedResponse",
+      "type": "object"
+    },
+    "MediaWaitingResponse": {
+      "properties": {
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "type": {
+          "const": "media.waiting",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "type"
+      ],
+      "title": "MediaWaitingResponse",
+      "type": "object"
+    },
+    "NegotiatedCapabilities": {
+      "additionalProperties": false,
+      "properties": {
+        "effective": {
+          "$ref": "#/$defs/CapabilityMap"
+        },
+        "unavailable_preferred": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Unavailable Preferred",
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "title": "NegotiatedCapabilities",
+      "type": "object"
+    },
+    "WireAudioFormat": {
+      "additionalProperties": false,
+      "properties": {
+        "channels": {
+          "const": 1,
+          "title": "Channels",
+          "type": "integer"
+        },
+        "sample_format": {
+          "const": "pcm_s16le",
+          "title": "Sample Format",
+          "type": "string"
+        },
+        "sample_rate_hz": {
+          "exclusiveMinimum": 0,
+          "title": "Sample Rate Hz",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sample_rate_hz",
+        "channels",
+        "sample_format"
+      ],
+      "title": "WireAudioFormat",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "discriminator": {
+    "mapping": {
+      "connection.rejected": "#/$defs/ConnectionRejectedResponse",
+      "media.accepted": "#/$defs/MediaAcceptedResponse",
+      "media.waiting": "#/$defs/MediaWaitingResponse"
+    },
+    "propertyName": "type"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/MediaWaitingResponse"
+    },
+    {
+      "$ref": "#/$defs/MediaAcceptedResponse"
+    },
+    {
+      "$ref": "#/$defs/ConnectionRejectedResponse"
+    }
+  ]
+}

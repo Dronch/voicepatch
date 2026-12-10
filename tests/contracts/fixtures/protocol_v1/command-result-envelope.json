@@ -1,0 +1,19 @@
+{
+  "envelope_version": 1,
+  "kind": "command_result",
+  "id": "12121212-1212-4212-8212-121212121212",
+  "session_id": "11111111-1111-4111-8111-111111111111",
+  "sequence": 2,
+  "causation_id": "55555555-5555-4555-8555-555555555555",
+  "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-b7ad6b7169203331-01",
+  "tracestate": null,
+  "payload": {
+    "schema_version": 1,
+    "type": "command.result",
+    "message_id": "55555555-5555-4555-8555-555555555555",
+    "session_id": "11111111-1111-4111-8111-111111111111",
+    "resolved_at_ns": 2000000,
+    "status": "accepted",
+    "error": null
+  }
+}

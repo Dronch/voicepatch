@@ -1,0 +1,25 @@
+{
+  "protocol_version": 1,
+  "type": "media.connect",
+  "conversation_id": "22222222-2222-4222-8222-222222222222",
+  "external_call_id": null,
+  "input_audio_format": {
+    "sample_rate_hz": 16000,
+    "channels": 1,
+    "sample_format": "pcm_s16le"
+  },
+  "output_audio_format": {
+    "sample_rate_hz": 24000,
+    "channels": 1,
+    "sample_format": "pcm_s16le"
+  },
+  "capabilities": {
+    "required": {
+      "media.playback.break": true
+    },
+    "preferred": {}
+  },
+  "transport_metadata": {
+    "client": "voicepatch-browser-example"
+  }
+}

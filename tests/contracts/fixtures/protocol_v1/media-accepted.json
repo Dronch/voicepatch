@@ -1,0 +1,22 @@
+{
+  "protocol_version": 1,
+  "type": "media.accepted",
+  "session_id": "11111111-1111-4111-8111-111111111111",
+  "connection_id": "33333333-3333-4333-8333-333333333333",
+  "input_audio_format": {
+    "sample_rate_hz": 16000,
+    "channels": 1,
+    "sample_format": "pcm_s16le"
+  },
+  "output_audio_format": {
+    "sample_rate_hz": 24000,
+    "channels": 1,
+    "sample_format": "pcm_s16le"
+  },
+  "capabilities": {
+    "effective": {
+      "media.playback.break": true
+    },
+    "unavailable_preferred": []
+  }
+}

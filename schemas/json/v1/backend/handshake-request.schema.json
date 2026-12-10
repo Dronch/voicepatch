@@ -1,0 +1,116 @@
+{
+  "$defs": {
+    "BackendConnectRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/CapabilityRequest"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "subscriptions": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Subscriptions",
+          "type": "array"
+        },
+        "type": {
+          "const": "backend.connect",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "type"
+      ],
+      "title": "BackendConnectRequest",
+      "type": "object"
+    },
+    "BackendResumeRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "last_gateway_sequence": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Last Gateway Sequence",
+          "type": "integer"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "resume_token": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "title": "Resume Token",
+          "type": "string"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "backend.resume",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "type",
+        "session_id",
+        "resume_token",
+        "last_gateway_sequence"
+      ],
+      "title": "BackendResumeRequest",
+      "type": "object"
+    },
+    "CapabilityMap": {
+      "additionalProperties": {
+        "$ref": "#/$defs/CapabilityValue"
+      },
+      "type": "object"
+    },
+    "CapabilityRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "preferred": {
+          "$ref": "#/$defs/CapabilityMap"
+        },
+        "required": {
+          "$ref": "#/$defs/CapabilityMap"
+        }
+      },
+      "title": "CapabilityRequest",
+      "type": "object"
+    },
+    "CapabilityValue": {
+      "$ref": "#/$defs/JsonValue"
+    },
+    "JsonValue": {}
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "discriminator": {
+    "mapping": {
+      "backend.connect": "#/$defs/BackendConnectRequest",
+      "backend.resume": "#/$defs/BackendResumeRequest"
+    },
+    "propertyName": "type"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/BackendConnectRequest"
+    },
+    {
+      "$ref": "#/$defs/BackendResumeRequest"
+    }
+  ]
+}

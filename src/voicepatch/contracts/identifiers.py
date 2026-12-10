@@ -10,6 +10,7 @@ GenerationId = NewType("GenerationId", UUID)
 SegmentId = NewType("SegmentId", UUID)
 EventId = NewType("EventId", UUID)
 MessageId = NewType("MessageId", UUID)
+WireMessageId = NewType("WireMessageId", UUID)
 ErrorId = NewType("ErrorId", UUID)
 
 ExternalCallId = NewType("ExternalCallId", str)
@@ -30,4 +31,5 @@ __all__ = (
     "TenantId",
     "TurnId",
     "UtteranceId",
+    "WireMessageId",
 )

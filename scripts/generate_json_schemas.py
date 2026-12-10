@@ -6,11 +6,17 @@ from typing import Any
 from pydantic import TypeAdapter
 
 from voicepatch.contracts import (
+    BackendClientEnvelope,
     BackendCommand,
     BackendEvent,
+    BackendHandshakeRequest,
+    BackendHandshakeResponse,
+    BackendServerEnvelope,
     CapabilityRequest,
     CommandResult,
     ErrorInfo,
+    MediaHandshakeRequest,
+    MediaHandshakeResponse,
     NegotiatedCapabilities,
     SessionContext,
     SessionPrincipal,
@@ -20,12 +26,22 @@ from voicepatch.contracts import (
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_DIRECTORY = REPOSITORY_ROOT / "schemas" / "json" / "v1"
 SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
+WIRE_ENVELOPE_SCHEMAS = {
+    "backend/client-envelope.schema.json",
+    "backend/server-envelope.schema.json",
+}
 SCHEMA_TYPES: dict[str, Any] = {
     "backend-command.schema.json": BackendCommand,
     "backend-event.schema.json": BackendEvent,
+    "backend/client-envelope.schema.json": BackendClientEnvelope,
+    "backend/handshake-request.schema.json": BackendHandshakeRequest,
+    "backend/handshake-response.schema.json": BackendHandshakeResponse,
+    "backend/server-envelope.schema.json": BackendServerEnvelope,
     "capability-request.schema.json": CapabilityRequest,
     "command-result.schema.json": CommandResult,
     "error-info.schema.json": ErrorInfo,
+    "media/handshake-request.schema.json": MediaHandshakeRequest,
+    "media/handshake-response.schema.json": MediaHandshakeResponse,
     "negotiated-capabilities.schema.json": NegotiatedCapabilities,
     "session-context.schema.json": SessionContext,
     "session-principal.schema.json": SessionPrincipal,
@@ -39,7 +55,10 @@ def main() -> int:
     arguments = parser.parse_args()
 
     schemas = {
-        filename: _render_schema(schema_type)
+        filename: _render_schema(
+            schema_type,
+            require_payload_discriminators=filename in WIRE_ENVELOPE_SCHEMAS,
+        )
         for filename, schema_type in sorted(SCHEMA_TYPES.items())
     }
     if arguments.check:
@@ -49,19 +68,41 @@ def main() -> int:
     return 0
 
 
-def _render_schema(schema_type: Any) -> str:
+def _render_schema(
+    schema_type: Any,
+    *,
+    require_payload_discriminators: bool = False,
+) -> str:
     schema = TypeAdapter(schema_type).json_schema(mode="validation")
+    if require_payload_discriminators:
+        _require_wire_payload_discriminators(schema)
     schema["$schema"] = SCHEMA_DIALECT
     return f"{json.dumps(schema, indent=2, sort_keys=True)}\n"
+
+
+def _require_wire_payload_discriminators(value: Any) -> None:
+    if isinstance(value, dict):
+        properties = value.get("properties")
+        if isinstance(properties, dict) and {"schema_version", "type"} <= properties.keys():
+            required = value.setdefault("required", [])
+            for name in ("schema_version", "type"):
+                if name not in required:
+                    required.append(name)
+            required.sort()
+        for item in value.values():
+            _require_wire_payload_discriminators(item)
+    elif isinstance(value, list):
+        for item in value:
+            _require_wire_payload_discriminators(item)
 
 
 def _check_schemas(schemas: dict[str, str]) -> int:
     differences: list[str] = []
     expected_paths = {SCHEMA_DIRECTORY / filename for filename in schemas}
-    actual_paths = set(SCHEMA_DIRECTORY.glob("*.schema.json"))
+    actual_paths = set(SCHEMA_DIRECTORY.rglob("*.schema.json"))
 
     for path in sorted(expected_paths):
-        expected = schemas[path.name]
+        expected = schemas[path.relative_to(SCHEMA_DIRECTORY).as_posix()]
         if not path.exists():
             differences.append(f"missing: {path.relative_to(REPOSITORY_ROOT)}")
         elif path.read_text(encoding="utf-8") != expected:
@@ -83,12 +124,14 @@ def _write_schemas(schemas: dict[str, str]) -> None:
     SCHEMA_DIRECTORY.mkdir(parents=True, exist_ok=True)
     expected_paths = {SCHEMA_DIRECTORY / filename for filename in schemas}
 
-    for path in SCHEMA_DIRECTORY.glob("*.schema.json"):
+    for path in SCHEMA_DIRECTORY.rglob("*.schema.json"):
         if path not in expected_paths:
             path.unlink()
 
     for filename, schema in schemas.items():
-        (SCHEMA_DIRECTORY / filename).write_text(schema, encoding="utf-8")
+        path = SCHEMA_DIRECTORY / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(schema, encoding="utf-8")
 
 
 if __name__ == "__main__":

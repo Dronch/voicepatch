@@ -1,0 +1,400 @@
+{
+  "$defs": {
+    "BackendWaitingResponse": {
+      "properties": {
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "type": {
+          "const": "backend.waiting",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "type"
+      ],
+      "title": "BackendWaitingResponse",
+      "type": "object"
+    },
+    "CapabilityMap": {
+      "additionalProperties": {
+        "$ref": "#/$defs/CapabilityValue"
+      },
+      "type": "object"
+    },
+    "CapabilityValue": {
+      "$ref": "#/$defs/JsonValue"
+    },
+    "ConnectionRejectedResponse": {
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorInfo"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "type": {
+          "const": "connection.rejected",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "type",
+        "error"
+      ],
+      "title": "ConnectionRejectedResponse",
+      "type": "object"
+    },
+    "ErrorCode": {
+      "enum": [
+        "invalid_argument",
+        "protocol_error",
+        "unsupported_capability",
+        "unauthenticated",
+        "permission_denied",
+        "not_found",
+        "conflict",
+        "failed_precondition",
+        "resource_exhausted",
+        "deadline_exceeded",
+        "unavailable",
+        "cancelled",
+        "internal"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    },
+    "ErrorInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "details": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Details",
+          "type": "object"
+        },
+        "error_id": {
+          "format": "uuid",
+          "title": "Error Id",
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "retry_after_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retry After Ms"
+        },
+        "retryable": {
+          "title": "Retryable",
+          "type": "boolean"
+        },
+        "scope": {
+          "$ref": "#/$defs/ErrorScope"
+        }
+      },
+      "required": [
+        "error_id",
+        "code",
+        "message",
+        "scope",
+        "retryable"
+      ],
+      "title": "ErrorInfo",
+      "type": "object"
+    },
+    "ErrorScope": {
+      "enum": [
+        "message",
+        "generation",
+        "session",
+        "connection"
+      ],
+      "title": "ErrorScope",
+      "type": "string"
+    },
+    "JsonValue": {},
+    "NegotiatedCapabilities": {
+      "additionalProperties": false,
+      "properties": {
+        "effective": {
+          "$ref": "#/$defs/CapabilityMap"
+        },
+        "unavailable_preferred": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Unavailable Preferred",
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "title": "NegotiatedCapabilities",
+      "type": "object"
+    },
+    "SessionAssignedResponse": {
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/NegotiatedCapabilities"
+        },
+        "context": {
+          "$ref": "#/$defs/SessionContext"
+        },
+        "next_backend_sequence": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Next Backend Sequence",
+          "type": "integer"
+        },
+        "next_gateway_sequence": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Next Gateway Sequence",
+          "type": "integer"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "resume_token": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "title": "Resume Token",
+          "type": "string"
+        },
+        "subscriptions": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Subscriptions",
+          "type": "array"
+        },
+        "type": {
+          "const": "session.assigned",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "type",
+        "context",
+        "capabilities",
+        "resume_token",
+        "next_backend_sequence",
+        "next_gateway_sequence"
+      ],
+      "title": "SessionAssignedResponse",
+      "type": "object"
+    },
+    "SessionContext": {
+      "additionalProperties": false,
+      "properties": {
+        "connection_id": {
+          "format": "uuid",
+          "title": "Connection Id",
+          "type": "string"
+        },
+        "conversation_id": {
+          "format": "uuid",
+          "title": "Conversation Id",
+          "type": "string"
+        },
+        "external_call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "External Call Id"
+        },
+        "principal": {
+          "$ref": "#/$defs/SessionPrincipal"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "transport_metadata": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Transport Metadata",
+          "type": "object"
+        }
+      },
+      "required": [
+        "session_id",
+        "conversation_id",
+        "connection_id"
+      ],
+      "title": "SessionContext",
+      "type": "object"
+    },
+    "SessionPrincipal": {
+      "additionalProperties": false,
+      "properties": {
+        "authentication_method": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Authentication Method"
+        },
+        "roles": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Roles",
+          "type": "array",
+          "uniqueItems": true
+        },
+        "scopes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Scopes",
+          "type": "array",
+          "uniqueItems": true
+        },
+        "subject_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject Id"
+        },
+        "tenant_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tenant Id"
+        },
+        "verified": {
+          "default": false,
+          "title": "Verified",
+          "type": "boolean"
+        }
+      },
+      "title": "SessionPrincipal",
+      "type": "object"
+    },
+    "SessionResumedResponse": {
+      "properties": {
+        "next_backend_sequence": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Next Backend Sequence",
+          "type": "integer"
+        },
+        "next_gateway_sequence": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Next Gateway Sequence",
+          "type": "integer"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "resume_token": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "title": "Resume Token",
+          "type": "string"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "session.resumed",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "type",
+        "session_id",
+        "resume_token",
+        "next_backend_sequence",
+        "next_gateway_sequence"
+      ],
+      "title": "SessionResumedResponse",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "discriminator": {
+    "mapping": {
+      "backend.waiting": "#/$defs/BackendWaitingResponse",
+      "connection.rejected": "#/$defs/ConnectionRejectedResponse",
+      "session.assigned": "#/$defs/SessionAssignedResponse",
+      "session.resumed": "#/$defs/SessionResumedResponse"
+    },
+    "propertyName": "type"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/BackendWaitingResponse"
+    },
+    {
+      "$ref": "#/$defs/SessionAssignedResponse"
+    },
+    {
+      "$ref": "#/$defs/SessionResumedResponse"
+    },
+    {
+      "$ref": "#/$defs/ConnectionRejectedResponse"
+    }
+  ]
+}

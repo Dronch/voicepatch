@@ -1,0 +1,85 @@
+{
+  "protocol_version": 1,
+  "fixtures": [
+    {
+      "file": "backend-connect.json",
+      "receiver": "gateway",
+      "expect": "accept"
+    },
+    {
+      "file": "backend-waiting.json",
+      "receiver": "backend",
+      "expect": "accept"
+    },
+    {
+      "file": "media-connect.json",
+      "receiver": "gateway",
+      "expect": "accept"
+    },
+    {
+      "file": "media-accepted.json",
+      "receiver": "media",
+      "expect": "accept"
+    },
+    {
+      "file": "session-assigned.json",
+      "receiver": "backend",
+      "expect": "accept"
+    },
+    {
+      "file": "session-started-envelope.json",
+      "receiver": "backend",
+      "expect": "accept"
+    },
+    {
+      "file": "generation-start-command-envelope.json",
+      "receiver": "gateway",
+      "expect": "accept"
+    },
+    {
+      "file": "command-result-envelope.json",
+      "receiver": "backend",
+      "expect": "accept"
+    },
+    {
+      "file": "gateway-ack-envelope.json",
+      "receiver": "gateway",
+      "expect": "accept"
+    },
+    {
+      "file": "backend-resume.json",
+      "receiver": "gateway",
+      "expect": "accept"
+    },
+    {
+      "file": "session-resumed.json",
+      "receiver": "backend",
+      "expect": "accept"
+    },
+    {
+      "file": "connection-rejected.json",
+      "receiver": "backend",
+      "expect": "accept"
+    },
+    {
+      "file": "additive-event-envelope.json",
+      "receiver": "backend",
+      "expect": "accept_ignore_unknown"
+    },
+    {
+      "file": "unknown-command-envelope.json",
+      "receiver": "gateway",
+      "expect": "reject_message"
+    },
+    {
+      "file": "sequence-conflict.json",
+      "receiver": "gateway",
+      "expect": "close_connection"
+    },
+    {
+      "file": "media-resume.json",
+      "receiver": "gateway",
+      "expect": "reject_connection"
+    }
+  ]
+}

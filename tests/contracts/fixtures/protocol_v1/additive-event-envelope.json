@@ -1,0 +1,22 @@
+{
+  "envelope_version": 1,
+  "kind": "event",
+  "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  "session_id": "11111111-1111-4111-8111-111111111111",
+  "sequence": 3,
+  "causation_id": null,
+  "traceparent": null,
+  "tracestate": null,
+  "future_envelope_hint": "ignored-by-v1-backend",
+  "payload": {
+    "schema_version": 1,
+    "type": "user.speech.started",
+    "event_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "session_id": "11111111-1111-4111-8111-111111111111",
+    "occurred_at_ns": 3000000,
+    "utterance_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    "future_payload_hint": {
+      "confidence": 0.9
+    }
+  }
+}

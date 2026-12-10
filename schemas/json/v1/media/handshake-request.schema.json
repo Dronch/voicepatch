@@ -1,0 +1,117 @@
+{
+  "$defs": {
+    "CapabilityMap": {
+      "additionalProperties": {
+        "$ref": "#/$defs/CapabilityValue"
+      },
+      "type": "object"
+    },
+    "CapabilityRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "preferred": {
+          "$ref": "#/$defs/CapabilityMap"
+        },
+        "required": {
+          "$ref": "#/$defs/CapabilityMap"
+        }
+      },
+      "title": "CapabilityRequest",
+      "type": "object"
+    },
+    "CapabilityValue": {
+      "$ref": "#/$defs/JsonValue"
+    },
+    "JsonValue": {},
+    "WireAudioFormat": {
+      "additionalProperties": false,
+      "properties": {
+        "channels": {
+          "const": 1,
+          "title": "Channels",
+          "type": "integer"
+        },
+        "sample_format": {
+          "const": "pcm_s16le",
+          "title": "Sample Format",
+          "type": "string"
+        },
+        "sample_rate_hz": {
+          "exclusiveMinimum": 0,
+          "title": "Sample Rate Hz",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sample_rate_hz",
+        "channels",
+        "sample_format"
+      ],
+      "title": "WireAudioFormat",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "capabilities": {
+      "$ref": "#/$defs/CapabilityRequest"
+    },
+    "conversation_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Conversation Id"
+    },
+    "external_call_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "External Call Id"
+    },
+    "input_audio_format": {
+      "$ref": "#/$defs/WireAudioFormat"
+    },
+    "output_audio_format": {
+      "$ref": "#/$defs/WireAudioFormat"
+    },
+    "protocol_version": {
+      "const": 1,
+      "title": "Protocol Version",
+      "type": "integer"
+    },
+    "transport_metadata": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "title": "Transport Metadata",
+      "type": "object"
+    },
+    "type": {
+      "const": "media.connect",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "protocol_version",
+    "type",
+    "input_audio_format",
+    "output_audio_format"
+  ],
+  "title": "MediaConnectRequest",
+  "type": "object"
+}
