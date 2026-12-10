@@ -72,6 +72,8 @@ class FakeBackendProvider:
         self._close_scenario = close_session
         self.open_requests: list[tuple[SessionContext, NegotiatedCapabilities]] = []
         self.sessions: list[FakeBackendSession] = []
+        self.close_count = 0
+        self.closed = False
 
     @property
     def capabilities(self) -> CapabilityMap:
@@ -82,6 +84,7 @@ class FakeBackendProvider:
         context: SessionContext,
         capabilities: NegotiatedCapabilities,
     ) -> FakeBackendSession:
+        ensure_open(self.closed, "backend provider")
         self.open_requests.append((context, capabilities))
         await run_scenario(self._open_scenario)
         session = FakeBackendSession(
@@ -91,6 +94,10 @@ class FakeBackendProvider:
         )
         self.sessions.append(session)
         return session
+
+    async def aclose(self) -> None:
+        self.close_count += 1
+        self.closed = True
 
 
 __all__ = ("FakeBackendProvider", "FakeBackendSession")

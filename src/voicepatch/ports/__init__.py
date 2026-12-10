@@ -4,7 +4,7 @@ from .auth import (
     BackendAuthenticator,
     SessionAuthenticator,
 )
-from .backend import BackendProvider, BackendSession
+from .backend import BackendConnection, BackendProvider, BackendSession
 from .clock import Clock
 from .identifiers import IdentifierSource
 from .media import CallControl, MediaTransport
@@ -31,6 +31,7 @@ __all__ = (
     "AuthenticationRejected",
     "BackendAttachmentAuthorizer",
     "BackendAuthenticator",
+    "BackendConnection",
     "BackendProvider",
     "BackendSession",
     "CallControl",

@@ -5,6 +5,15 @@ from .runtime.capabilities import (
     negotiate_subscriptions,
 )
 from .runtime.config import SessionRuntimeConfig, STTInputMode
+from .runtime.registry import (
+    AdmissionRejected,
+    BackendAdmission,
+    MediaAdmission,
+    SessionAssignment,
+    SessionRegistry,
+    SessionRegistryConfig,
+    SessionRegistryDependencies,
+)
 from .runtime.session import (
     SessionEffectError,
     SessionRuntime,
@@ -15,9 +24,16 @@ from .runtime.session import (
 
 __all__ = (
     "PARTIAL_TRANSCRIPT_CAPABILITY",
+    "AdmissionRejected",
+    "BackendAdmission",
     "CapabilityNegotiationError",
+    "MediaAdmission",
     "STTInputMode",
+    "SessionAssignment",
     "SessionEffectError",
+    "SessionRegistry",
+    "SessionRegistryConfig",
+    "SessionRegistryDependencies",
     "SessionRuntime",
     "SessionRuntimeConfig",
     "SessionRuntimeDependencies",

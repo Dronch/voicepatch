@@ -32,4 +32,8 @@ class BackendProvider(Protocol):
     ) -> BackendSession: ...
 
 
-__all__ = ("BackendProvider", "BackendSession")
+class BackendConnection(BackendProvider, Protocol):
+    async def aclose(self) -> None: ...
+
+
+__all__ = ("BackendConnection", "BackendProvider", "BackendSession")
