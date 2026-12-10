@@ -1,4 +1,10 @@
 from .audio import AudioFormat, AudioFrame, SampleFormat
+from .auth import (
+    BackendAttachmentRequest,
+    BackendAuthentication,
+    BackendPrincipal,
+    SessionAuthentication,
+)
 from .backend import (
     MANDATORY_BACKEND_EVENT_TYPES,
     BackendCommand,
@@ -40,6 +46,7 @@ from .identifiers import (
     ExternalCallId,
     GenerationId,
     MessageId,
+    RoutingScopeId,
     SegmentId,
     SessionId,
     SubjectId,
@@ -80,6 +87,8 @@ __all__ = (
     "MANDATORY_BACKEND_EVENT_TYPES",
     "AudioFormat",
     "AudioFrame",
+    "BackendAttachmentRequest",
+    "BackendAuthentication",
     "BackendClientCommandEnvelope",
     "BackendClientControlEnvelope",
     "BackendClientEnvelope",
@@ -88,6 +97,7 @@ __all__ = (
     "BackendEvent",
     "BackendHandshakeRequest",
     "BackendHandshakeResponse",
+    "BackendPrincipal",
     "BackendResumeRequest",
     "BackendServerCommandResultEnvelope",
     "BackendServerEnvelope",
@@ -130,10 +140,12 @@ __all__ = (
     "PlaybackOutcome",
     "PlaybackOutcomeEvent",
     "PlaybackStage",
+    "RoutingScopeId",
     "SampleFormat",
     "SegmentId",
     "SegmentPurpose",
     "SessionAssignedResponse",
+    "SessionAuthentication",
     "SessionClosedEvent",
     "SessionContext",
     "SessionId",

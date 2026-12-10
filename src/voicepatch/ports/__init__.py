@@ -1,3 +1,9 @@
+from .auth import (
+    AuthenticationRejected,
+    BackendAttachmentAuthorizer,
+    BackendAuthenticator,
+    SessionAuthenticator,
+)
 from .backend import BackendProvider, BackendSession
 from .clock import Clock
 from .identifiers import IdentifierSource
@@ -22,6 +28,9 @@ from .vad import VADProvider, VADSession
 __all__ = (
     "AudioResampler",
     "AudioResamplerFactory",
+    "AuthenticationRejected",
+    "BackendAttachmentAuthorizer",
+    "BackendAuthenticator",
     "BackendProvider",
     "BackendSession",
     "CallControl",
@@ -35,6 +44,7 @@ __all__ = (
     "MetricRecord",
     "STTProvider",
     "STTSession",
+    "SessionAuthenticator",
     "StructuredLogRecord",
     "TTSGeneration",
     "TTSProvider",

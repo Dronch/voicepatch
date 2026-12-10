@@ -14,6 +14,7 @@ WireMessageId = NewType("WireMessageId", UUID)
 ErrorId = NewType("ErrorId", UUID)
 
 ExternalCallId = NewType("ExternalCallId", str)
+RoutingScopeId = NewType("RoutingScopeId", str)
 TenantId = NewType("TenantId", str)
 SubjectId = NewType("SubjectId", str)
 
@@ -25,6 +26,7 @@ __all__ = (
     "ExternalCallId",
     "GenerationId",
     "MessageId",
+    "RoutingScopeId",
     "SegmentId",
     "SessionId",
     "SubjectId",
