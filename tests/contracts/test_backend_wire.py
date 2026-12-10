@@ -102,6 +102,14 @@ def test_strict_backend_request_rejects_unknown_field() -> None:
         HANDSHAKE_REQUEST_ADAPTER.validate_python(fixture)
 
 
+def test_backend_request_rejects_mandatory_event_subscription() -> None:
+    fixture = _load_fixture("backend-connect.json")
+    fixture["subscriptions"].append("session.started")
+
+    with pytest.raises(ValidationError):
+        HANDSHAKE_REQUEST_ADAPTER.validate_python(fixture)
+
+
 def test_conflicting_sequence_fixture_contains_two_valid_messages() -> None:
     fixture = _load_fixture("sequence-conflict.json")
     frames = fixture["frames"]

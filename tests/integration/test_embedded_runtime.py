@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -14,6 +14,7 @@ from voicepatch import (
 from voicepatch.contracts import (
     AudioFormat,
     AudioFrame,
+    BackendSubscription,
     CommandStatus,
     ConnectionId,
     ContentFormat,
@@ -38,6 +39,7 @@ from voicepatch.contracts import (
     TranscriptEvent,
     TranscriptKind,
     TurnId,
+    UserTranscriptPartialEvent,
     UserUtteranceCommittedEvent,
 )
 from voicepatch.runtime.state import SessionLifecycle
@@ -226,6 +228,10 @@ async def _run_normal_flow() -> _ScenarioEvidence:
             clock=ManualClock(),
             identifiers=DeterministicIdentifierSource(),
         ),
+        subscriptions=(
+            BackendSubscription.USER_SPEECH_STARTED,
+            BackendSubscription.USER_SPEECH_PAUSED,
+        ),
     )
     running = asyncio.create_task(runtime.run())
     await runtime.wait_started()
@@ -272,6 +278,20 @@ async def _run_normal_flow() -> _ScenarioEvidence:
     )
 
 
+class _SplitAudioStream(AsyncStreamScenario[AudioFrame]):
+    def __init__(self, frames: tuple[AudioFrame, ...], tail_gate: AsyncGate) -> None:
+        super().__init__()
+        self._frames = frames
+        self._tail_gate = tail_gate
+
+    async def iterate(self) -> AsyncGenerator[AudioFrame, None]:
+        for frame in self._frames[:2]:
+            yield frame
+        await self._tail_gate.wait()
+        for frame in self._frames[2:]:
+            yield frame
+
+
 @pytest.mark.asyncio
 async def test_normal_flow_is_complete_and_deterministically_ordered() -> None:
     first = await _run_normal_flow()
@@ -307,6 +327,90 @@ async def test_normal_flow_is_complete_and_deterministically_ordered() -> None:
         "generation.outcome",
         "session.closed",
     )
+
+
+@pytest.mark.asyncio
+async def test_partial_transcript_is_emitted_for_negotiated_subscription() -> None:
+    context = _context()
+    tail_gate = AsyncGate()
+    transcript_gate = AsyncGate()
+    backend = FakeBackendProvider()
+    transport = FakeMediaTransport(
+        _SplitAudioStream(
+            tuple(_input_frame(sequence) for sequence in range(5)),
+            tail_gate,
+        )
+    )
+    vad = FakeVADProvider(_speech_observations())
+    stt = FakeSTTProvider(
+        AsyncStreamScenario(
+            (
+                TranscriptEvent(
+                    text="Hel",
+                    kind=TranscriptKind.PARTIAL,
+                    revision=0,
+                    timestamp_ns=40_000_000,
+                    stability=0.8,
+                    language="en",
+                ),
+            ),
+            start=AsyncOperationScenario(gate=transcript_gate),
+        )
+    )
+    runtime = SessionRuntime(
+        context,
+        NegotiatedCapabilities(effective={"events.user.transcript.partial": True}),
+        _config(),
+        SessionRuntimeDependencies(
+            transport=transport,
+            backend_provider=backend,
+            vad_provider=vad,
+            stt_provider=stt,
+            tts_provider=FakeTTSProvider(),
+            ledger_store=InMemoryLedgerStore(),
+            event_journal=RecordingEventJournal(),
+            clock=ManualClock(),
+            identifiers=DeterministicIdentifierSource(),
+        ),
+        subscriptions=(
+            BackendSubscription.USER_SPEECH_STARTED,
+            BackendSubscription.USER_TRANSCRIPT_PARTIAL,
+        ),
+    )
+    running = asyncio.create_task(runtime.run())
+    await runtime.wait_started()
+    await tail_gate.wait_until_entered()
+    await _wait_until(
+        lambda: any(
+            event.type == "user.speech.started" for event in backend.sessions[0].sent_events
+        )
+    )
+
+    transcript_gate.release()
+    await _wait_until(
+        lambda: any(
+            isinstance(event, UserTranscriptPartialEvent)
+            for event in backend.sessions[0].sent_events
+        )
+    )
+    tail_gate.release()
+    await _wait_until(
+        lambda: any(
+            isinstance(event, UserUtteranceCommittedEvent)
+            for event in backend.sessions[0].sent_events
+        )
+    )
+    await runtime.request_shutdown()
+    await running
+
+    events = backend.sessions[0].sent_events
+    partial = next(event for event in events if isinstance(event, UserTranscriptPartialEvent))
+    committed = next(event for event in events if isinstance(event, UserUtteranceCommittedEvent))
+
+    assert partial.text == "Hel"
+    assert partial.revision == 0
+    assert committed.text == "Hel"
+    assert events.index(partial) < events.index(committed)
 
 
 @pytest.mark.asyncio

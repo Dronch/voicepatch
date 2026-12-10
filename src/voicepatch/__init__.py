@@ -1,3 +1,9 @@
+from .runtime.capabilities import (
+    PARTIAL_TRANSCRIPT_CAPABILITY,
+    CapabilityNegotiationError,
+    negotiate_capabilities,
+    negotiate_subscriptions,
+)
 from .runtime.config import SessionRuntimeConfig, STTInputMode
 from .runtime.session import (
     SessionEffectError,
@@ -8,6 +14,8 @@ from .runtime.session import (
 )
 
 __all__ = (
+    "PARTIAL_TRANSCRIPT_CAPABILITY",
+    "CapabilityNegotiationError",
     "STTInputMode",
     "SessionEffectError",
     "SessionRuntime",
@@ -15,4 +23,6 @@ __all__ = (
     "SessionRuntimeDependencies",
     "SessionRuntimeError",
     "SessionStartupError",
+    "negotiate_capabilities",
+    "negotiate_subscriptions",
 )

@@ -1,5 +1,15 @@
 {
   "$defs": {
+    "BackendSubscription": {
+      "enum": [
+        "user.speech.started",
+        "user.speech.paused",
+        "user.speech.resumed",
+        "user.transcript.partial"
+      ],
+      "title": "BackendSubscription",
+      "type": "string"
+    },
     "BackendWaitingResponse": {
       "properties": {
         "protocol_version": {
@@ -189,7 +199,7 @@
         "subscriptions": {
           "default": [],
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/BackendSubscription"
           },
           "title": "Subscriptions",
           "type": "array"

@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from ..backend import (
     BackendCommand,
+    BackendSubscription,
     CommandResult,
     GenerationOutcomeEvent,
     PlaybackOutcomeEvent,
@@ -58,7 +59,7 @@ class BackendConnectRequest(BaseModel):
     protocol_version: Literal[1]
     type: Literal["backend.connect"]
     capabilities: CapabilityRequest = Field(default_factory=CapabilityRequest)
-    subscriptions: tuple[str, ...] = ()
+    subscriptions: tuple[BackendSubscription, ...] = ()
 
     _subscriptions = field_validator("subscriptions")(validate_subscriptions)
 
@@ -93,7 +94,7 @@ class SessionAssignedResponse(BaseModel):
     type: Literal["session.assigned"]
     context: SessionContext
     capabilities: NegotiatedCapabilities
-    subscriptions: tuple[str, ...] = ()
+    subscriptions: tuple[BackendSubscription, ...] = ()
     resume_token: str = Field(min_length=1, max_length=4_096)
     next_backend_sequence: int = Field(ge=1, le=MAX_SAFE_INTEGER)
     next_gateway_sequence: int = Field(ge=1, le=MAX_SAFE_INTEGER)

@@ -14,7 +14,7 @@
         "subscriptions": {
           "default": [],
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/BackendSubscription"
           },
           "title": "Subscriptions",
           "type": "array"
@@ -72,6 +72,16 @@
       ],
       "title": "BackendResumeRequest",
       "type": "object"
+    },
+    "BackendSubscription": {
+      "enum": [
+        "user.speech.started",
+        "user.speech.paused",
+        "user.speech.resumed",
+        "user.transcript.partial"
+      ],
+      "title": "BackendSubscription",
+      "type": "string"
     },
     "CapabilityMap": {
       "additionalProperties": {

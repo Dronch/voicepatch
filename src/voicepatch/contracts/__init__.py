@@ -1,7 +1,9 @@
 from .audio import AudioFormat, AudioFrame, SampleFormat
 from .backend import (
+    MANDATORY_BACKEND_EVENT_TYPES,
     BackendCommand,
     BackendEvent,
+    BackendSubscription,
     CommandResult,
     CommandStatus,
     GenerationCancelCommand,
@@ -75,6 +77,7 @@ from .wire import (
 )
 
 __all__ = (
+    "MANDATORY_BACKEND_EVENT_TYPES",
     "AudioFormat",
     "AudioFrame",
     "BackendClientCommandEnvelope",
@@ -89,6 +92,7 @@ __all__ = (
     "BackendServerCommandResultEnvelope",
     "BackendServerEnvelope",
     "BackendServerEventEnvelope",
+    "BackendSubscription",
     "BackendWaitingResponse",
     "CapabilityMap",
     "CapabilityRequest",

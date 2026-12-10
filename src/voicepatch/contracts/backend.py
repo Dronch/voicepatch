@@ -41,6 +41,24 @@ class CommandStatus(StrEnum):
     REJECTED = "rejected"
 
 
+class BackendSubscription(StrEnum):
+    USER_SPEECH_STARTED = "user.speech.started"
+    USER_SPEECH_PAUSED = "user.speech.paused"
+    USER_SPEECH_RESUMED = "user.speech.resumed"
+    USER_TRANSCRIPT_PARTIAL = "user.transcript.partial"
+
+
+MANDATORY_BACKEND_EVENT_TYPES = frozenset(
+    {
+        "session.started",
+        "session.closed",
+        "user.utterance.committed",
+        "generation.outcome",
+        "playback.outcome",
+    }
+)
+
+
 class _BackendEvent(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -265,8 +283,10 @@ def _validate_failure_error(is_failure: bool, error: ErrorInfo | None) -> None:
 
 
 __all__ = (
+    "MANDATORY_BACKEND_EVENT_TYPES",
     "BackendCommand",
     "BackendEvent",
+    "BackendSubscription",
     "CommandResult",
     "CommandStatus",
     "GenerationCancelCommand",

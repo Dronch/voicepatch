@@ -1,6 +1,6 @@
 import asyncio
 import contextlib
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Collection
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Any
@@ -8,6 +8,7 @@ from typing import Any
 from voicepatch.contracts import (
     BackendCommand,
     BackendEvent,
+    BackendSubscription,
     CommandResult,
     ErrorCode,
     ErrorId,
@@ -22,10 +23,13 @@ from voicepatch.contracts import (
     SessionOutcome,
     SessionStartedEvent,
     TranscriptEvent,
+    TranscriptKind,
     UserSpeechPausedEvent,
     UserSpeechResumedEvent,
     UserSpeechStartedEvent,
+    UserTranscriptPartialEvent,
     UserUtteranceCommittedEvent,
+    UtteranceId,
 )
 from voicepatch.observability import NO_OP_TELEMETRY, TelemetryEmitter
 from voicepatch.ports import (
@@ -66,6 +70,7 @@ from voicepatch.turntaking import (
 )
 
 from .audio_input import AudioInputFailure, InboundAudioDataPlane
+from .capabilities import negotiate_subscriptions, should_emit_backend_event
 from .commands import CommandProcessor
 from .config import SessionRuntimeConfig
 from .control_queue import BoundedControlQueue, ControlQueueFull
@@ -140,7 +145,13 @@ class _SendCommandResult:
     result: CommandResult
 
 
-type _RuntimeEffect = ReducerEffect | _RecordCommand | _SendCommandResult
+@dataclass(frozen=True, slots=True)
+class _EmitTranscriptPartial:
+    utterance_id: UtteranceId
+    transcript: TranscriptEvent
+
+
+type _RuntimeEffect = ReducerEffect | _RecordCommand | _SendCommandResult | _EmitTranscriptPartial
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,11 +234,16 @@ class SessionRuntime:
         negotiated_capabilities: NegotiatedCapabilities,
         config: SessionRuntimeConfig,
         dependencies: SessionRuntimeDependencies,
+        subscriptions: Collection[BackendSubscription] = (),
     ) -> None:
         self._context = context
         self._negotiated_capabilities = negotiated_capabilities
         self._config = config
         self._dependencies = dependencies
+        self._subscriptions = negotiate_subscriptions(
+            subscriptions,
+            negotiated_capabilities,
+        )
         self._telemetry = TelemetryEmitter(dependencies.telemetry, dependencies.clock)
         self._state = SessionState.initial(context.session_id)
         self._control_queue = BoundedControlQueue[_ControlEnvelope](config.control_queue_capacity)
@@ -563,7 +579,7 @@ class SessionRuntime:
                 continue
             if isinstance(message, _TranscriptReceived):
                 try:
-                    self._transcripts.accept(message.event)
+                    accepted = self._transcripts.accept(message.event)
                 except TranscriptBufferFull:
                     self._start_shutdown(
                         SessionTerminated(
@@ -577,6 +593,15 @@ class SessionRuntime:
                             ),
                         )
                     )
+                else:
+                    utterance_id = self._state.user_speech.utterance_id
+                    if (
+                        accepted
+                        and message.event.kind is TranscriptKind.PARTIAL
+                        and utterance_id is not None
+                        and BackendSubscription.USER_TRANSCRIPT_PARTIAL in self._subscriptions
+                    ):
+                        self._enqueue_effect(_EmitTranscriptPartial(utterance_id, message.event))
                 continue
             if isinstance(message, _STTDiscontinuity):
                 self._transcripts.start_recognition_epoch()
@@ -698,6 +723,17 @@ class SessionRuntime:
                 occurred_at_ns=self._dependencies.clock.monotonic_ns(),
                 utterance_id=effect.utterance_id,
             )
+        elif isinstance(effect, _EmitTranscriptPartial):
+            event = UserTranscriptPartialEvent(
+                event_id=EventId(self._dependencies.identifiers.next_uuid()),
+                session_id=self._context.session_id,
+                occurred_at_ns=self._dependencies.clock.monotonic_ns(),
+                utterance_id=effect.utterance_id,
+                text=effect.transcript.text,
+                revision=effect.transcript.revision,
+                stability=effect.transcript.stability,
+                language=effect.transcript.language,
+            )
         elif isinstance(effect, EmitUtteranceCommitted):
             event = UserUtteranceCommittedEvent(
                 event_id=EventId(self._dependencies.identifiers.next_uuid()),
@@ -759,6 +795,8 @@ class SessionRuntime:
             )
         else:
             raise SessionEffectError(f"unsupported session effect: {type(effect).__name__}")
+        if not should_emit_backend_event(event.type, self._subscriptions):
+            return
         await handles.backend.send_event(event)
         await self._dependencies.event_journal.append(event)
 

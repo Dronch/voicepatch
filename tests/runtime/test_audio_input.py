@@ -13,6 +13,7 @@ from voicepatch import (
 from voicepatch.contracts import (
     AudioFormat,
     AudioFrame,
+    BackendSubscription,
     ConnectionId,
     ConversationId,
     ErrorCode,
@@ -124,6 +125,7 @@ def _runtime(
             clock=ManualClock(),
             identifiers=DeterministicIdentifierSource(),
         ),
+        subscriptions=(BackendSubscription.USER_SPEECH_STARTED,),
     )
     return runtime, backend, vad, stt
 
