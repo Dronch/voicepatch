@@ -1,0 +1,424 @@
+import asyncio
+import json
+import socket
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from typing import Any
+from uuid import uuid4
+
+import pytest
+import uvicorn
+from starlette import status
+from websockets.asyncio.client import ClientConnection, connect
+from websockets.exceptions import ConnectionClosedError, InvalidStatus
+
+from voicepatch import (
+    MediaAdmission,
+    SessionRegistry,
+    SessionRegistryConfig,
+    SessionRegistryDependencies,
+    SessionRuntimeConfig,
+    STTInputMode,
+)
+from voicepatch.adapters.auth import RoutingScopeAuthorizer
+from voicepatch.contracts import (
+    AudioFormat,
+    AudioFrame,
+    BackendAuthentication,
+    BackendCommand,
+    BackendPrincipal,
+    ContentFormat,
+    ErrorCode,
+    GenerationFinishCommand,
+    GenerationId,
+    GenerationSegmentCommand,
+    GenerationStartCommand,
+    MessageId,
+    RoutingScopeId,
+    SampleFormat,
+    SegmentId,
+    SessionAuthentication,
+    SessionPrincipal,
+    SpeechObservation,
+    SpeechSegment,
+    TranscriptEvent,
+    TranscriptKind,
+    TurnId,
+)
+from voicepatch.ports import AuthenticationRejected
+from voicepatch.runtime.identifiers import RandomIdentifierSource
+from voicepatch.runtime.timing import SystemClock
+from voicepatch.server import (
+    BackendWebSocketConfig,
+    BackendWebSocketEndpoint,
+    WebSocketCredentials,
+    create_backend_app,
+)
+from voicepatch.testing import (
+    AsyncStreamScenario,
+    FakeMediaTransport,
+    FakeSTTProvider,
+    FakeTTSGenerationScenario,
+    FakeTTSProvider,
+    FakeVADProvider,
+    InMemoryLedgerStore,
+    RecordingEventJournal,
+)
+
+SCOPE = RoutingScopeId("tenant-1")
+INPUT_FORMAT = AudioFormat(sample_rate_hz=16_000)
+OUTPUT_FORMAT = AudioFormat(sample_rate_hz=24_000)
+
+
+class _BackendAuthenticator:
+    async def authenticate_backend(
+        self,
+        credentials: WebSocketCredentials,
+    ) -> BackendAuthentication:
+        return BackendAuthentication(
+            principal=BackendPrincipal(),
+            routing_scopes=frozenset({SCOPE}),
+        )
+
+
+class _RejectingAuthenticator:
+    def __init__(self, code: ErrorCode) -> None:
+        self._code = code
+
+    async def authenticate_backend(
+        self,
+        credentials: WebSocketCredentials,
+    ) -> BackendAuthentication:
+        raise AuthenticationRejected(self._code, "authentication rejected")
+
+
+class _ReadyServer(uvicorn.Server):
+    def __init__(self, config: uvicorn.Config) -> None:
+        super().__init__(config)
+        self.ready = asyncio.Event()
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets)
+        self.ready.set()
+
+
+@asynccontextmanager
+async def _serve(app: Any) -> AsyncIterator[str]:
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    listener.setblocking(False)
+    port = listener.getsockname()[1]
+    server = _ReadyServer(
+        uvicorn.Config(
+            app,
+            log_level="critical",
+            lifespan="off",
+            ws="websockets-sansio",
+        )
+    )
+    running = asyncio.create_task(server.serve(sockets=[listener]))
+    await server.ready.wait()
+    try:
+        yield f"ws://127.0.0.1:{port}/v1/sessions"
+    finally:
+        server.should_exit = True
+        await running
+        listener.close()
+
+
+def _runtime_config() -> SessionRuntimeConfig:
+    return SessionRuntimeConfig(
+        input_audio_format=INPUT_FORMAT,
+        output_audio_format=OUTPUT_FORMAT,
+        stt_input_mode=STTInputMode.CONTINUOUS,
+        vad_start_threshold=0.7,
+        vad_end_threshold=0.3,
+        speech_start_confirmation_ms=40,
+        pause_notification_ms=40,
+        utterance_endpoint_ms=60,
+        pre_roll_ms=40,
+        control_queue_capacity=32,
+        command_result_cache_capacity=16,
+        transcript_buffer_capacity_chars=4_096,
+        inbound_audio_queue_capacity_ms=200,
+        outbound_audio_queue_capacity_ms=100,
+        max_consecutive_audio_overflows=3,
+        operation_timeout_ms=1_000,
+        shutdown_timeout_ms=2_000,
+    )
+
+
+def _input_frame(sequence: int) -> AudioFrame:
+    return AudioFrame(
+        data=b"\x00\x00" * 320,
+        sample_rate_hz=INPUT_FORMAT.sample_rate_hz,
+        channels=1,
+        sample_format=SampleFormat.PCM_S16LE,
+        timestamp_ns=sequence * 20_000_000,
+        sequence=sequence,
+    )
+
+
+def _output_frame() -> AudioFrame:
+    return AudioFrame(
+        data=b"\x00\x00" * 480,
+        sample_rate_hz=OUTPUT_FORMAT.sample_rate_hz,
+        channels=1,
+        sample_format=SampleFormat.PCM_S16LE,
+        timestamp_ns=0,
+        sequence=0,
+    )
+
+
+def _registry(clock: SystemClock) -> SessionRegistry:
+    observations = tuple(
+        SpeechObservation(
+            timestamp_ns=sequence * 20_000_000,
+            speech_probability=probability,
+        )
+        for sequence, probability in enumerate((0.9, 0.9, 0.1, 0.1, 0.1))
+    )
+    return SessionRegistry(
+        SessionRegistryConfig(
+            pending_media_capacity=4,
+            pending_backend_capacity=4,
+            active_session_capacity=4,
+            admission_timeout_ms=2_000,
+        ),
+        SessionRegistryDependencies(
+            vad_provider=FakeVADProvider(observations),
+            stt_provider=FakeSTTProvider(
+                AsyncStreamScenario(
+                    (
+                        TranscriptEvent(
+                            text="Hello",
+                            kind=TranscriptKind.FINAL,
+                            revision=0,
+                            timestamp_ns=40_000_000,
+                            language="en",
+                        ),
+                    )
+                )
+            ),
+            tts_provider=FakeTTSProvider(
+                (FakeTTSGenerationScenario(audio=AsyncStreamScenario((_output_frame(),))),)
+            ),
+            ledger_store=InMemoryLedgerStore(),
+            event_journal=RecordingEventJournal(),
+            clock=clock,
+            identifiers=RandomIdentifierSource(),
+            attachment_authorizer=RoutingScopeAuthorizer(),
+        ),
+    )
+
+
+def _app(
+    registry: SessionRegistry,
+    *,
+    authenticator: _BackendAuthenticator | _RejectingAuthenticator | None = None,
+    max_text_message_bytes: int = 64 * 1024,
+) -> Any:
+    endpoint = BackendWebSocketEndpoint(
+        registry,
+        authenticator or _BackendAuthenticator(),
+        {"output.content.plain_text": True},
+        RandomIdentifierSource(),
+        config=BackendWebSocketConfig(
+            max_text_message_bytes=max_text_message_bytes,
+            inbound_message_capacity=8,
+        ),
+    )
+    return create_backend_app(endpoint)
+
+
+async def _receive_json(websocket: ClientConnection) -> dict[str, Any]:
+    message = await websocket.recv()
+    assert isinstance(message, str)
+    value = json.loads(message)
+    assert isinstance(value, dict)
+    return value
+
+
+async def _wait_until(predicate: Callable[[], bool]) -> None:
+    for _ in range(200):
+        if predicate():
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("condition did not become true")
+
+
+def _command_envelope(command: BackendCommand, sequence: int) -> str:
+    return json.dumps(
+        {
+            "envelope_version": 1,
+            "kind": "command",
+            "id": str(command.message_id),
+            "session_id": str(command.session_id),
+            "sequence": sequence,
+            "causation_id": None,
+            "traceparent": None,
+            "tracestate": None,
+            "payload": command.model_dump(mode="json"),
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_external_backend_websocket_runs_complete_session_flow() -> None:
+    registry = _registry(SystemClock())
+    transport = FakeMediaTransport(
+        AsyncStreamScenario(tuple(_input_frame(sequence) for sequence in range(5)))
+    )
+    media = MediaAdmission(
+        authentication=SessionAuthentication(
+            principal=SessionPrincipal(),
+            routing_scope=SCOPE,
+        ),
+        transport=transport,
+        config=_runtime_config(),
+    )
+
+    async with _serve(_app(registry)) as uri, connect(uri) as websocket:
+        await websocket.send(
+            json.dumps(
+                {
+                    "protocol_version": 1,
+                    "type": "backend.connect",
+                    "capabilities": {
+                        "required": {"output.content.plain_text": True},
+                        "preferred": {},
+                    },
+                    "subscriptions": ["user.speech.started", "user.speech.paused"],
+                }
+            )
+        )
+        waiting = await _receive_json(websocket)
+        media_task = asyncio.create_task(registry.admit_media(media))
+        assigned = await _receive_json(websocket)
+        assignment = await media_task
+
+        received_types: list[str] = []
+        while "user.utterance.committed" not in received_types:
+            message = await _receive_json(websocket)
+            if message["kind"] == "event":
+                received_types.append(message["payload"]["type"])
+
+        session_id = assignment.context.session_id
+        turn_id = TurnId(uuid4())
+        generation_id = GenerationId(uuid4())
+        commands: tuple[BackendCommand, ...] = (
+            GenerationStartCommand(
+                message_id=MessageId(uuid4()),
+                session_id=session_id,
+                turn_id=turn_id,
+                generation_id=generation_id,
+            ),
+            GenerationSegmentCommand(
+                message_id=MessageId(uuid4()),
+                session_id=session_id,
+                turn_id=turn_id,
+                generation_id=generation_id,
+                segment=SpeechSegment(
+                    segment_id=SegmentId(uuid4()),
+                    index=0,
+                    content="Hello back",
+                    format=ContentFormat.PLAIN_TEXT,
+                ),
+            ),
+            GenerationFinishCommand(
+                message_id=MessageId(uuid4()),
+                session_id=session_id,
+                turn_id=turn_id,
+                generation_id=generation_id,
+            ),
+        )
+        for sequence, command in enumerate(commands, start=1):
+            await websocket.send(_command_envelope(command, sequence))
+
+        result_count = 0
+        while result_count < 3 or "generation.outcome" not in received_types:
+            message = await _receive_json(websocket)
+            if message["kind"] == "command_result":
+                result_count += 1
+            else:
+                received_types.append(message["payload"]["type"])
+        await assignment.runtime.request_shutdown()
+        while "session.closed" not in received_types:
+            message = await _receive_json(websocket)
+            if message["kind"] == "event":
+                received_types.append(message["payload"]["type"])
+
+        assert waiting["type"] == "backend.waiting"
+        assert assigned["type"] == "session.assigned"
+        assert assigned["context"]["session_id"] == str(session_id)
+        assert result_count == 3
+        assert "session.started" in received_types
+        assert "user.utterance.committed" in received_types
+        assert "generation.outcome" in received_types
+        assert received_types[-1] == "session.closed"
+        assert transport.sent_audio == [_output_frame()]
+
+    await _wait_until(lambda: registry.active_session_count == 0)
+    await registry.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message", "expected_code"),
+    [
+        ("{", status.WS_1002_PROTOCOL_ERROR),
+        ("x" * 513, status.WS_1009_MESSAGE_TOO_BIG),
+    ],
+)
+async def test_invalid_backend_frame_closes_only_its_connection(
+    message: str,
+    expected_code: int,
+) -> None:
+    registry = _registry(SystemClock())
+
+    async with _serve(_app(registry, max_text_message_bytes=512)) as uri:
+        async with connect(uri) as websocket:
+            await websocket.send('{"protocol_version":1,"type":"backend.connect"}')
+            assert (await _receive_json(websocket))["type"] == "backend.waiting"
+
+            await websocket.send(message)
+            with pytest.raises(ConnectionClosedError) as closed:
+                await websocket.recv()
+
+            assert closed.value.rcvd is not None
+            assert closed.value.rcvd.code == expected_code
+        await _wait_until(lambda: registry.pending_backend_count == 0)
+        async with connect(uri) as healthy:
+            await healthy.send('{"protocol_version":1,"type":"backend.connect"}')
+            assert (await _receive_json(healthy))["type"] == "backend.waiting"
+
+    await _wait_until(lambda: registry.pending_backend_count == 0)
+    await registry.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error_code", "status_code"),
+    [
+        (ErrorCode.UNAUTHENTICATED, status.HTTP_401_UNAUTHORIZED),
+        (ErrorCode.PERMISSION_DENIED, status.HTTP_403_FORBIDDEN),
+    ],
+)
+async def test_authentication_rejection_happens_before_websocket_handshake(
+    error_code: ErrorCode,
+    status_code: int,
+) -> None:
+    registry = _registry(SystemClock())
+
+    async with _serve(_app(registry, authenticator=_RejectingAuthenticator(error_code))) as uri:
+        with pytest.raises(InvalidStatus) as rejected:
+            async with connect(uri):
+                pass
+
+        assert rejected.value.response.status_code == status_code
+        assert registry.pending_backend_count == 0
+        assert registry.active_session_count == 0
+
+    await registry.aclose()
