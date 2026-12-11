@@ -4,6 +4,7 @@ from dataclasses import replace
 from typing import Any
 
 from opentelemetry.metrics import Meter
+from opentelemetry.propagate import extract
 from opentelemetry.trace import Status, StatusCode, Tracer
 
 from voicepatch.ports import (
@@ -32,10 +33,16 @@ class OpenTelemetryAdapter:
         self._instruments: dict[tuple[MetricKind, str, str], Any] = {}
 
     def record_trace(self, record: TraceRecord) -> None:
+        carrier = {}
+        if record.traceparent is not None:
+            carrier["traceparent"] = record.traceparent
+        if record.tracestate is not None:
+            carrier["tracestate"] = record.tracestate
         span = self._tracer.start_span(
             record.name,
             start_time=record.started_at_ns + self._epoch_offset_ns,
             attributes=dict(record.attributes),
+            context=extract(carrier) if carrier else None,
         )
         if record.status is TraceStatus.ERROR:
             span.set_status(Status(StatusCode.ERROR))

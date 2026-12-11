@@ -14,6 +14,7 @@ from websockets.exceptions import ConnectionClosedError, InvalidStatus
 
 from voicepatch import (
     MediaAdmission,
+    SessionAssignment,
     SessionRegistry,
     SessionRegistryConfig,
     SessionRegistryDependencies,
@@ -45,7 +46,8 @@ from voicepatch.contracts import (
     TranscriptKind,
     TurnId,
 )
-from voicepatch.ports import AuthenticationRejected
+from voicepatch.observability import NO_OP_TELEMETRY
+from voicepatch.ports import AuthenticationRejected, Telemetry
 from voicepatch.runtime.identifiers import RandomIdentifierSource
 from voicepatch.runtime.timing import SystemClock
 from voicepatch.server import (
@@ -63,11 +65,14 @@ from voicepatch.testing import (
     FakeVADProvider,
     InMemoryLedgerStore,
     RecordingEventJournal,
+    TelemetryRecorder,
 )
 
 SCOPE = RoutingScopeId("tenant-1")
 INPUT_FORMAT = AudioFormat(sample_rate_hz=16_000)
 OUTPUT_FORMAT = AudioFormat(sample_rate_hz=24_000)
+TRACEPARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+TRACESTATE = "vendor=value"
 
 
 class _BackendAuthenticator:
@@ -172,7 +177,11 @@ def _output_frame() -> AudioFrame:
     )
 
 
-def _registry(clock: SystemClock) -> SessionRegistry:
+def _registry(
+    clock: SystemClock,
+    *,
+    event_journal: RecordingEventJournal | None = None,
+) -> SessionRegistry:
     observations = tuple(
         SpeechObservation(
             timestamp_ns=sequence * 20_000_000,
@@ -206,7 +215,7 @@ def _registry(clock: SystemClock) -> SessionRegistry:
                 (FakeTTSGenerationScenario(audio=AsyncStreamScenario((_output_frame(),))),)
             ),
             ledger_store=InMemoryLedgerStore(),
-            event_journal=RecordingEventJournal(),
+            event_journal=event_journal or RecordingEventJournal(),
             clock=clock,
             identifiers=RandomIdentifierSource(),
             attachment_authorizer=RoutingScopeAuthorizer(),
@@ -219,6 +228,7 @@ def _app(
     *,
     authenticator: _BackendAuthenticator | _RejectingAuthenticator | None = None,
     max_text_message_bytes: int = 64 * 1024,
+    telemetry: Telemetry = NO_OP_TELEMETRY,
 ) -> Any:
     endpoint = BackendWebSocketEndpoint(
         registry,
@@ -229,6 +239,7 @@ def _app(
             max_text_message_bytes=max_text_message_bytes,
             inbound_message_capacity=8,
         ),
+        telemetry=telemetry,
     )
     return create_backend_app(endpoint)
 
@@ -249,7 +260,53 @@ async def _wait_until(predicate: Callable[[], bool]) -> None:
     raise AssertionError("condition did not become true")
 
 
-def _command_envelope(command: BackendCommand, sequence: int) -> str:
+async def _assign_session(
+    registry: SessionRegistry,
+    websocket: ClientConnection,
+) -> SessionAssignment:
+    await websocket.send('{"protocol_version":1,"type":"backend.connect"}')
+    waiting = await _receive_json(websocket)
+    media_task = asyncio.create_task(
+        registry.admit_media(
+            MediaAdmission(
+                authentication=SessionAuthentication(
+                    principal=SessionPrincipal(),
+                    routing_scope=SCOPE,
+                ),
+                transport=FakeMediaTransport(),
+                config=_runtime_config(),
+            )
+        )
+    )
+    assigned = await _receive_json(websocket)
+    assignment = await media_task
+    started = await _receive_json(websocket)
+
+    assert waiting["type"] == "backend.waiting"
+    assert assigned["type"] == "session.assigned"
+    assert started["payload"]["type"] == "session.started"
+    return assignment
+
+
+async def _receive_command_result(
+    websocket: ClientConnection,
+    message_id: MessageId,
+) -> dict[str, Any]:
+    while True:
+        message = await _receive_json(websocket)
+        if message["kind"] == "command_result" and message["payload"]["message_id"] == str(
+            message_id
+        ):
+            return message
+
+
+def _command_envelope(
+    command: BackendCommand,
+    sequence: int,
+    *,
+    traceparent: str | None = None,
+    tracestate: str | None = None,
+) -> str:
     return json.dumps(
         {
             "envelope_version": 1,
@@ -258,8 +315,8 @@ def _command_envelope(command: BackendCommand, sequence: int) -> str:
             "session_id": str(command.session_id),
             "sequence": sequence,
             "causation_id": None,
-            "traceparent": None,
-            "tracestate": None,
+            "traceparent": traceparent,
+            "tracestate": tracestate,
             "payload": command.model_dump(mode="json"),
         }
     )
@@ -268,6 +325,7 @@ def _command_envelope(command: BackendCommand, sequence: int) -> str:
 @pytest.mark.asyncio
 async def test_external_backend_websocket_runs_complete_session_flow() -> None:
     registry = _registry(SystemClock())
+    telemetry = TelemetryRecorder()
     transport = FakeMediaTransport(
         AsyncStreamScenario(tuple(_input_frame(sequence) for sequence in range(5)))
     )
@@ -280,7 +338,7 @@ async def test_external_backend_websocket_runs_complete_session_flow() -> None:
         config=_runtime_config(),
     )
 
-    async with _serve(_app(registry)) as uri, connect(uri) as websocket:
+    async with _serve(_app(registry, telemetry=telemetry)) as uri, connect(uri) as websocket:
         await websocket.send(
             json.dumps(
                 {
@@ -300,8 +358,10 @@ async def test_external_backend_websocket_runs_complete_session_flow() -> None:
         assignment = await media_task
 
         received_types: list[str] = []
+        gateway_messages: list[dict[str, Any]] = []
         while "user.utterance.committed" not in received_types:
             message = await _receive_json(websocket)
+            gateway_messages.append(message)
             if message["kind"] == "event":
                 received_types.append(message["payload"]["type"])
 
@@ -335,30 +395,143 @@ async def test_external_backend_websocket_runs_complete_session_flow() -> None:
             ),
         )
         for sequence, command in enumerate(commands, start=1):
-            await websocket.send(_command_envelope(command, sequence))
+            await websocket.send(
+                _command_envelope(
+                    command,
+                    sequence,
+                    traceparent=TRACEPARENT,
+                    tracestate=TRACESTATE,
+                )
+            )
 
-        result_count = 0
-        while result_count < 3 or "generation.outcome" not in received_types:
+        results: list[dict[str, Any]] = []
+        outcome: dict[str, Any] | None = None
+        while len(results) < 3 or outcome is None:
             message = await _receive_json(websocket)
+            gateway_messages.append(message)
             if message["kind"] == "command_result":
-                result_count += 1
+                results.append(message)
             else:
                 received_types.append(message["payload"]["type"])
+                if message["payload"]["type"] == "generation.outcome":
+                    outcome = message
         await assignment.runtime.request_shutdown()
         while "session.closed" not in received_types:
             message = await _receive_json(websocket)
+            gateway_messages.append(message)
             if message["kind"] == "event":
                 received_types.append(message["payload"]["type"])
 
         assert waiting["type"] == "backend.waiting"
         assert assigned["type"] == "session.assigned"
         assert assigned["context"]["session_id"] == str(session_id)
-        assert result_count == 3
+        assert len(results) == 3
         assert "session.started" in received_types
         assert "user.utterance.committed" in received_types
         assert "generation.outcome" in received_types
         assert received_types[-1] == "session.closed"
         assert transport.sent_audio == [_output_frame()]
+        assert [message["sequence"] for message in gateway_messages] == list(
+            range(1, len(gateway_messages) + 1)
+        )
+        assert all(result["traceparent"] == TRACEPARENT for result in results)
+        assert all(result["tracestate"] == TRACESTATE for result in results)
+        assert outcome is not None
+        assert outcome["causation_id"] == str(commands[-1].message_id)
+        assert outcome["traceparent"] == TRACEPARENT
+        assert outcome["tracestate"] == TRACESTATE
+        assert (
+            len([trace for trace in telemetry.traces if trace.name == "voicepatch.backend.command"])
+            == 3
+        )
+        assert all(
+            trace.traceparent == TRACEPARENT
+            for trace in telemetry.traces
+            if trace.name == "voicepatch.backend.command"
+        )
+
+    await _wait_until(lambda: registry.active_session_count == 0)
+    await registry.aclose()
+
+
+@pytest.mark.asyncio
+async def test_exact_duplicate_reuses_result_and_conflict_closes_connection() -> None:
+    journal = RecordingEventJournal()
+    registry = _registry(SystemClock(), event_journal=journal)
+    telemetry = TelemetryRecorder()
+
+    async with _serve(_app(registry, telemetry=telemetry)) as uri, connect(uri) as websocket:
+        assignment = await _assign_session(registry, websocket)
+        command = GenerationStartCommand(
+            message_id=MessageId(uuid4()),
+            session_id=assignment.context.session_id,
+            turn_id=TurnId(uuid4()),
+            generation_id=GenerationId(uuid4()),
+        )
+        encoded = _command_envelope(
+            command,
+            1,
+            traceparent=TRACEPARENT,
+            tracestate=TRACESTATE,
+        )
+
+        await websocket.send(encoded)
+        first = await _receive_command_result(websocket, command.message_id)
+        await websocket.send(encoded)
+        duplicate = await _receive_command_result(websocket, command.message_id)
+        conflicting = command.model_copy(update={"generation_id": GenerationId(uuid4())})
+        await websocket.send(
+            _command_envelope(
+                conflicting,
+                1,
+                traceparent=TRACEPARENT,
+                tracestate=TRACESTATE,
+            )
+        )
+        with pytest.raises(ConnectionClosedError) as closed:
+            await websocket.recv()
+
+        assert first["payload"] == duplicate["payload"]
+        assert duplicate["sequence"] == first["sequence"] + 1
+        assert sum(isinstance(record, GenerationStartCommand) for record in journal.records) == 1
+        assert closed.value.rcvd is not None
+        assert closed.value.rcvd.code == status.WS_1002_PROTOCOL_ERROR
+        duplicate_metrics = [
+            metric
+            for metric in telemetry.metrics
+            if metric.name == "voicepatch_backend_duplicates_total"
+        ]
+        assert len(duplicate_metrics) == 1
+        assert duplicate_metrics[0].attributes == (("kind", "command"),)
+        assert all(
+            name not in {"traceparent", "tracestate", "session_id", "message_id"}
+            for metric in telemetry.metrics
+            for name, _ in metric.attributes
+        )
+
+    await _wait_until(lambda: registry.active_session_count == 0)
+    await registry.aclose()
+
+
+@pytest.mark.asyncio
+async def test_backend_sequence_gap_closes_connection() -> None:
+    registry = _registry(SystemClock())
+
+    async with _serve(_app(registry)) as uri, connect(uri) as websocket:
+        assignment = await _assign_session(registry, websocket)
+        command = GenerationStartCommand(
+            message_id=MessageId(uuid4()),
+            session_id=assignment.context.session_id,
+            turn_id=TurnId(uuid4()),
+            generation_id=GenerationId(uuid4()),
+        )
+
+        await websocket.send(_command_envelope(command, 2))
+        with pytest.raises(ConnectionClosedError) as closed:
+            await websocket.recv()
+
+        assert closed.value.rcvd is not None
+        assert closed.value.rcvd.code == status.WS_1002_PROTOCOL_ERROR
 
     await _wait_until(lambda: registry.active_session_count == 0)
     await registry.aclose()

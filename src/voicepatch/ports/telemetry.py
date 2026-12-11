@@ -31,6 +31,8 @@ class TraceRecord:
     ended_at_ns: int
     status: TraceStatus = TraceStatus.OK
     attributes: TelemetryAttributes = ()
+    traceparent: str | None = None
+    tracestate: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

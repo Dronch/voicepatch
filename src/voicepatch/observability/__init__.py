@@ -65,6 +65,8 @@ class TelemetryEmitter(SafeTelemetry):
         *,
         status: TraceStatus = TraceStatus.OK,
         attributes: TelemetryAttributes = (),
+        traceparent: str | None = None,
+        tracestate: str | None = None,
     ) -> None:
         self.record_trace(
             TraceRecord(
@@ -73,12 +75,28 @@ class TelemetryEmitter(SafeTelemetry):
                 ended_at_ns,
                 status=status,
                 attributes=attributes,
+                traceparent=traceparent,
+                tracestate=tracestate,
             )
         )
 
-    def trace_event(self, name: str, attributes: TelemetryAttributes = ()) -> None:
+    def trace_event(
+        self,
+        name: str,
+        attributes: TelemetryAttributes = (),
+        *,
+        traceparent: str | None = None,
+        tracestate: str | None = None,
+    ) -> None:
         timestamp_ns = self._clock.monotonic_ns()
-        self.trace(name, timestamp_ns, timestamp_ns, attributes=attributes)
+        self.trace(
+            name,
+            timestamp_ns,
+            timestamp_ns,
+            attributes=attributes,
+            traceparent=traceparent,
+            tracestate=tracestate,
+        )
 
     def log(
         self,

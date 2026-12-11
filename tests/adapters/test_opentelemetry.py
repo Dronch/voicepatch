@@ -82,6 +82,8 @@ def test_opentelemetry_adapter_maps_traces_metrics_and_structured_logs() -> None
         20,
         status=TraceStatus.ERROR,
         attributes=(("outcome", "failed"),),
+        traceparent="00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        tracestate="vendor=value",
     )
     metric = MetricRecord(
         "voicepatch_session_duration_ms",
@@ -99,6 +101,7 @@ def test_opentelemetry_adapter_maps_traces_metrics_and_structured_logs() -> None
     _, trace_arguments, span = tracer.started[0]
     assert trace_arguments["start_time"] == 110
     assert trace_arguments["attributes"] == {"outcome": "failed"}
+    assert trace_arguments["context"] is not None
     assert span.statuses
     assert span.ended_at_ns == 120
     assert meter.instruments[metric.name].measurements == [

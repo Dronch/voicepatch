@@ -1,6 +1,6 @@
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ..audio import SampleFormat
 from ..errors import ErrorInfo
@@ -79,6 +79,12 @@ class SessionEnvelope(BaseModel):
         if value is not None and (not value or "\n" in value or "\r" in value):
             raise ValueError("tracestate cannot be blank or contain line breaks")
         return value
+
+    @model_validator(mode="after")
+    def validate_trace_context(self) -> Self:
+        if self.tracestate is not None and self.traceparent is None:
+            raise ValueError("tracestate requires traceparent")
+        return self
 
 
 __all__ = (

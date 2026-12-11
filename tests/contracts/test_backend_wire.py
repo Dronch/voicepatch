@@ -102,6 +102,15 @@ def test_strict_backend_request_rejects_unknown_field() -> None:
         HANDSHAKE_REQUEST_ADAPTER.validate_python(fixture)
 
 
+def test_tracestate_without_traceparent_is_rejected() -> None:
+    fixture = _load_fixture("generation-start-command-envelope.json")
+    fixture["traceparent"] = None
+    fixture["tracestate"] = "vendor=value"
+
+    with pytest.raises(ValidationError):
+        CLIENT_ENVELOPE_ADAPTER.validate_python(fixture)
+
+
 def test_backend_request_rejects_mandatory_event_subscription() -> None:
     fixture = _load_fixture("backend-connect.json")
     fixture["subscriptions"].append("session.started")

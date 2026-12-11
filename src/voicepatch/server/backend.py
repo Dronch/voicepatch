@@ -1,6 +1,8 @@
 import asyncio
 import contextlib
 import secrets
+import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
@@ -28,22 +30,35 @@ from voicepatch.contracts import (
     BackendWaitingResponse,
     CapabilityMap,
     CommandResult,
+    CommandStatus,
     ConnectionRejectedResponse,
     ErrorCode,
     ErrorId,
     ErrorInfo,
     ErrorScope,
+    GenerationCancelCommand,
+    GenerationFinishCommand,
+    GenerationId,
+    GenerationOutcome,
+    GenerationOutcomeEvent,
+    GenerationStartCommand,
     NegotiatedCapabilities,
+    PlaybackOutcomeEvent,
     RoutingScopeId,
     SessionAssignedResponse,
     SessionContext,
     WireMessageId,
 )
+from voicepatch.observability import NO_OP_TELEMETRY, SafeTelemetry
 from voicepatch.ports import (
     AuthenticationRejected,
     BackendAuthenticator,
     BackendSession,
     IdentifierSource,
+    MetricKind,
+    MetricRecord,
+    Telemetry,
+    TraceRecord,
 )
 
 HANDSHAKE_ADAPTER = TypeAdapter[BackendHandshakeRequest](cast(Any, BackendHandshakeRequest))
@@ -69,6 +84,7 @@ class BackendWebSocketConfig:
     inbound_message_capacity: int = 64
     authentication_timeout_ms: int = 5_000
     handshake_timeout_ms: int = 5_000
+    inbound_sequence_capacity: int = 128
 
     def __post_init__(self) -> None:
         if self.max_text_message_bytes <= 0:
@@ -79,6 +95,8 @@ class BackendWebSocketConfig:
             raise ValueError("authentication_timeout_ms must be positive")
         if self.handshake_timeout_ms <= 0:
             raise ValueError("handshake_timeout_ms must be positive")
+        if self.inbound_sequence_capacity <= 0:
+            raise ValueError("inbound_sequence_capacity must be positive")
 
 
 class BackendWebSocketError(RuntimeError):
@@ -107,7 +125,115 @@ class _ReaderFinished:
     error: BackendWebSocketError | None
 
 
-type _InboundMessage = BackendClientCommandEnvelope | BackendClientControlEnvelope | _ReaderFinished
+@dataclass(eq=False, slots=True)
+class _InboundRecord:
+    envelope: BackendClientCommandEnvelope | BackendClientControlEnvelope
+    result: asyncio.Future[CommandResult] | None
+
+
+@dataclass(frozen=True, slots=True)
+class _InboundDelivery:
+    record: _InboundRecord
+    duplicate: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _OutcomeCause:
+    message_id: WireMessageId
+    outcome: GenerationOutcome
+    traceparent: str | None
+    tracestate: str | None
+
+
+class _InboundSequenceViolation(BackendWebSocketProtocolError):
+    def __init__(
+        self,
+        message: str,
+        reason: str,
+        *,
+        code: ErrorCode = ErrorCode.PROTOCOL_ERROR,
+        close_code: int = status.WS_1002_PROTOCOL_ERROR,
+    ) -> None:
+        self.reason = reason
+        super().__init__(message, code=code, close_code=close_code)
+
+
+class _InboundSequencer:
+    def __init__(self, capacity: int) -> None:
+        self._capacity = capacity
+        self._next_sequence = 1
+        self._by_sequence: OrderedDict[int, _InboundRecord] = OrderedDict()
+        self._by_id: dict[WireMessageId, _InboundRecord] = {}
+
+    @property
+    def next_sequence(self) -> int:
+        return self._next_sequence
+
+    def accept(
+        self,
+        envelope: BackendClientCommandEnvelope | BackendClientControlEnvelope,
+    ) -> _InboundDelivery:
+        if envelope.sequence > self._next_sequence:
+            raise _InboundSequenceViolation("backend sequence gap", "gap")
+        if envelope.sequence < self._next_sequence:
+            return self._accept_duplicate(envelope)
+        if envelope.id in self._by_id:
+            raise _InboundSequenceViolation("backend message ID conflict", "id_conflict")
+
+        self._make_room()
+        result = (
+            asyncio.get_running_loop().create_future()
+            if isinstance(envelope, BackendClientCommandEnvelope)
+            else None
+        )
+        record = _InboundRecord(envelope, result)
+        self._by_sequence[envelope.sequence] = record
+        self._by_id[envelope.id] = record
+        self._next_sequence += 1
+        return _InboundDelivery(record, duplicate=False)
+
+    def command_record(self, message_id: WireMessageId) -> _InboundRecord | None:
+        record = self._by_id.get(message_id)
+        if record is None or not isinstance(record.envelope, BackendClientCommandEnvelope):
+            return None
+        return record
+
+    def _accept_duplicate(
+        self,
+        envelope: BackendClientCommandEnvelope | BackendClientControlEnvelope,
+    ) -> _InboundDelivery:
+        record = self._by_sequence.get(envelope.sequence)
+        if record is None:
+            raise _InboundSequenceViolation(
+                "backend duplicate is outside the retained window",
+                "expired_duplicate",
+                code=ErrorCode.FAILED_PRECONDITION,
+                close_code=status.WS_1008_POLICY_VIOLATION,
+            )
+        if record.envelope != envelope:
+            raise _InboundSequenceViolation(
+                "backend sequence conflicts with an accepted message",
+                "sequence_conflict",
+                code=ErrorCode.CONFLICT,
+            )
+        return _InboundDelivery(record, duplicate=True)
+
+    def _make_room(self) -> None:
+        if len(self._by_sequence) < self._capacity:
+            return
+        sequence, record = next(iter(self._by_sequence.items()))
+        if record.result is not None and not record.result.done():
+            raise _InboundSequenceViolation(
+                "backend idempotency window is full",
+                "window_full",
+                code=ErrorCode.RESOURCE_EXHAUSTED,
+                close_code=status.WS_1009_MESSAGE_TOO_BIG,
+            )
+        del self._by_sequence[sequence]
+        del self._by_id[record.envelope.id]
+
+
+type _InboundMessage = _InboundDelivery | _ReaderFinished
 
 
 class WebSocketBackendSession:
@@ -146,15 +272,21 @@ class WebSocketBackendSession:
                 if message.error is not None:
                     raise message.error
                 return
-            if isinstance(message, BackendClientControlEnvelope):
-                continue
-            if message.session_id != self._context.session_id:
+            envelope = message.record.envelope
+            if envelope.session_id != self._context.session_id:
                 await self._connection.close(
                     status.WS_1002_PROTOCOL_ERROR,
                     "session mismatch",
                 )
-                raise BackendWebSocketProtocolError("command belongs to another session")
-            yield message.payload
+                raise BackendWebSocketProtocolError("message belongs to another session")
+            if isinstance(envelope, BackendClientControlEnvelope):
+                if not message.duplicate:
+                    await self._connection.accept_ack(envelope)
+                continue
+            if message.duplicate:
+                await self._connection.resend_result(message.record)
+                continue
+            yield envelope.payload
 
 
 class WebSocketBackendConnection:
@@ -164,11 +296,14 @@ class WebSocketBackendConnection:
         capabilities: CapabilityMap,
         identifiers: IdentifierSource,
         config: BackendWebSocketConfig,
+        telemetry: Telemetry = NO_OP_TELEMETRY,
     ) -> None:
         self._websocket = websocket
         self._capabilities: CapabilityMap = dict(capabilities)
         self._identifiers = identifiers
         self._config = config
+        self._telemetry = SafeTelemetry(telemetry)
+        self._sequencer = _InboundSequencer(config.inbound_sequence_capacity)
         self._incoming: asyncio.Queue[_InboundMessage] = asyncio.Queue(
             config.inbound_message_capacity
         )
@@ -179,6 +314,8 @@ class WebSocketBackendConnection:
         self._session: WebSocketBackendSession | None = None
         self._assigned_context: SessionContext | None = None
         self._gateway_sequence = 1
+        self._acknowledged_gateway_sequence = 0
+        self._outcome_causes: dict[GenerationId, _OutcomeCause] = {}
         self._close_code = status.WS_1013_TRY_AGAIN_LATER
 
     @property
@@ -219,7 +356,7 @@ class WebSocketBackendConnection:
                 capabilities=assignment.backend_capabilities,
                 subscriptions=tuple(sorted(assignment.subscriptions, key=str)),
                 resume_token=secrets.token_urlsafe(32),
-                next_backend_sequence=1,
+                next_backend_sequence=self._sequencer.next_sequence,
                 next_gateway_sequence=self._gateway_sequence,
             )
         )
@@ -227,17 +364,52 @@ class WebSocketBackendConnection:
         self._assignment_ready.set()
 
     async def send_event(self, event: BackendEvent) -> None:
+        cause = self._event_cause(event)
         envelope = BackendServerEventEnvelope(
             envelope_version=1,
             kind="event",
             id=WireMessageId(event.event_id),
             session_id=event.session_id,
             sequence=self._next_gateway_sequence(),
+            causation_id=cause.message_id if cause is not None else None,
+            traceparent=cause.traceparent if cause is not None else None,
+            tracestate=cause.tracestate if cause is not None else None,
             payload=event,
         )
         await self._send_model(envelope)
 
     async def send_result(self, result: CommandResult) -> None:
+        record = self._sequencer.command_record(WireMessageId(result.message_id))
+        if record is None or record.result is None:
+            raise BackendWebSocketProtocolError("command result has no accepted command")
+        if record.result.done():
+            if record.result.result() != result:
+                raise BackendWebSocketProtocolError("command result conflicts with cached result")
+        else:
+            record.result.set_result(result)
+        self._remember_outcome_cause(record, result)
+        await self._send_result(result, record)
+
+    async def resend_result(self, record: _InboundRecord) -> None:
+        if record.result is None:
+            raise BackendWebSocketProtocolError("duplicate command has no result tracker")
+        result = await record.result
+        await self._send_result(result, record)
+
+    async def accept_ack(self, envelope: BackendClientControlEnvelope) -> None:
+        acknowledged = envelope.payload.acknowledged_sequence
+        if acknowledged < self._acknowledged_gateway_sequence:
+            await self.close(status.WS_1002_PROTOCOL_ERROR, "acknowledgement moved backwards")
+            raise BackendWebSocketProtocolError("gateway acknowledgement moved backwards")
+        if acknowledged >= self._gateway_sequence:
+            await self.close(status.WS_1002_PROTOCOL_ERROR, "acknowledgement exceeds sent sequence")
+            raise BackendWebSocketProtocolError("gateway acknowledgement exceeds sent sequence")
+        self._acknowledged_gateway_sequence = acknowledged
+
+    async def _send_result(self, result: CommandResult, record: _InboundRecord) -> None:
+        command = record.envelope
+        if not isinstance(command, BackendClientCommandEnvelope):
+            raise BackendWebSocketProtocolError("result tracker does not belong to a command")
         envelope = BackendServerCommandResultEnvelope(
             envelope_version=1,
             kind="command_result",
@@ -245,6 +417,8 @@ class WebSocketBackendConnection:
             session_id=result.session_id,
             sequence=self._next_gateway_sequence(),
             causation_id=WireMessageId(result.message_id),
+            traceparent=command.traceparent,
+            tracestate=command.tracestate,
             payload=result,
         )
         await self._send_model(envelope)
@@ -297,7 +471,15 @@ class WebSocketBackendConnection:
                     await self.close(status.WS_1002_PROTOCOL_ERROR, "malformed envelope")
                     return
                 try:
-                    self._incoming.put_nowait(envelope)
+                    delivery = self._sequencer.accept(envelope)
+                except _InboundSequenceViolation as violation:
+                    error = violation
+                    self._record_sequence_rejection(violation.reason)
+                    await self.close(violation.close_code, str(violation))
+                    return
+                self._record_delivery(delivery)
+                try:
+                    self._incoming.put_nowait(delivery)
                 except asyncio.QueueFull:
                     error = BackendWebSocketProtocolError("backend input queue is full")
                     await self.close(status.WS_1009_MESSAGE_TOO_BIG, "input queue full")
@@ -333,6 +515,86 @@ class WebSocketBackendConnection:
         self._gateway_sequence += 1
         return sequence
 
+    def _remember_outcome_cause(
+        self,
+        record: _InboundRecord,
+        result: CommandResult,
+    ) -> None:
+        if result.status is not CommandStatus.ACCEPTED:
+            return
+        envelope = record.envelope
+        if not isinstance(envelope, BackendClientCommandEnvelope):
+            return
+        command = envelope.payload
+        generation_id: GenerationId | None = None
+        outcome: GenerationOutcome | None = None
+        if isinstance(command, GenerationFinishCommand):
+            generation_id = command.generation_id
+            outcome = GenerationOutcome.COMPLETED
+        elif isinstance(command, GenerationCancelCommand):
+            generation_id = command.generation_id
+            outcome = GenerationOutcome.CANCELLED
+        elif (
+            isinstance(command, GenerationStartCommand)
+            and command.replaces_generation_id is not None
+        ):
+            generation_id = command.replaces_generation_id
+            outcome = GenerationOutcome.REPLACED
+        if generation_id is not None and outcome is not None:
+            self._outcome_causes[generation_id] = _OutcomeCause(
+                message_id=envelope.id,
+                outcome=outcome,
+                traceparent=envelope.traceparent,
+                tracestate=envelope.tracestate,
+            )
+
+    def _event_cause(self, event: BackendEvent) -> _OutcomeCause | None:
+        if isinstance(event, GenerationOutcomeEvent):
+            cause = self._outcome_causes.pop(event.generation_id, None)
+            if cause is not None and cause.outcome is event.outcome:
+                return cause
+            return None
+        if isinstance(event, PlaybackOutcomeEvent):
+            cause = self._outcome_causes.get(event.generation_id)
+            if cause is not None and cause.outcome is GenerationOutcome.CANCELLED:
+                return cause
+        return None
+
+    def _record_delivery(self, delivery: _InboundDelivery) -> None:
+        envelope = delivery.record.envelope
+        if delivery.duplicate:
+            self._telemetry.record_metric(
+                MetricRecord(
+                    "voicepatch_backend_duplicates_total",
+                    MetricKind.COUNTER,
+                    1,
+                    attributes=(("kind", envelope.kind),),
+                )
+            )
+            return
+        if isinstance(envelope, BackendClientCommandEnvelope):
+            timestamp_ns = time.monotonic_ns()
+            self._telemetry.record_trace(
+                TraceRecord(
+                    "voicepatch.backend.command",
+                    timestamp_ns,
+                    timestamp_ns,
+                    attributes=(("command", envelope.payload.type),),
+                    traceparent=envelope.traceparent,
+                    tracestate=envelope.tracestate,
+                )
+            )
+
+    def _record_sequence_rejection(self, reason: str) -> None:
+        self._telemetry.record_metric(
+            MetricRecord(
+                "voicepatch_backend_sequence_rejections_total",
+                MetricKind.COUNTER,
+                1,
+                attributes=(("reason", reason),),
+            )
+        )
+
 
 class BackendWebSocketEndpoint:
     def __init__(
@@ -344,6 +606,7 @@ class BackendWebSocketEndpoint:
         *,
         config: BackendWebSocketConfig | None = None,
         routing_scope_selector: RoutingScopeSelector | None = None,
+        telemetry: Telemetry = NO_OP_TELEMETRY,
     ) -> None:
         self._admission = admission
         self._authenticator = authenticator
@@ -351,6 +614,7 @@ class BackendWebSocketEndpoint:
         self._identifiers = identifiers
         self._config = config or BackendWebSocketConfig()
         self._select_routing_scope = routing_scope_selector or _single_routing_scope
+        self._telemetry = telemetry
 
     async def handle(self, websocket: WebSocket) -> None:
         credentials = _credentials(websocket)
@@ -400,6 +664,7 @@ class BackendWebSocketEndpoint:
             self._capabilities,
             self._identifiers,
             self._config,
+            self._telemetry,
         )
         await websocket.send_json(
             BackendWaitingResponse(protocol_version=1, type="backend.waiting").model_dump(
