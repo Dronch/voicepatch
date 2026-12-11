@@ -1,0 +1,108 @@
+{
+  "$defs": {
+    "MediaStartControl": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "type": {
+          "const": "media.start",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "type"
+      ],
+      "title": "MediaStartControl",
+      "type": "object"
+    },
+    "MediaStopControl": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "type": {
+          "const": "media.stop",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "type"
+      ],
+      "title": "MediaStopControl",
+      "type": "object"
+    },
+    "PlaybackProgressControl": {
+      "additionalProperties": false,
+      "properties": {
+        "buffered_sample_count": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Buffered Sample Count",
+          "type": "integer"
+        },
+        "played_sample_count": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Played Sample Count",
+          "type": "integer"
+        },
+        "protocol_version": {
+          "const": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "type": {
+          "const": "playback.progress",
+          "title": "Type",
+          "type": "string"
+        },
+        "underrun_count": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Underrun Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "type",
+        "played_sample_count",
+        "buffered_sample_count",
+        "underrun_count"
+      ],
+      "title": "PlaybackProgressControl",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "discriminator": {
+    "mapping": {
+      "media.start": "#/$defs/MediaStartControl",
+      "media.stop": "#/$defs/MediaStopControl",
+      "playback.progress": "#/$defs/PlaybackProgressControl"
+    },
+    "propertyName": "type"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/MediaStartControl"
+    },
+    {
+      "$ref": "#/$defs/MediaStopControl"
+    },
+    {
+      "$ref": "#/$defs/PlaybackProgressControl"
+    }
+  ]
+}

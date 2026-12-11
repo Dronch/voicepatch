@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "protocol_version": {
+      "const": 1,
+      "title": "Protocol Version",
+      "type": "integer"
+    },
+    "sequence": {
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "title": "Sequence",
+      "type": "integer"
+    },
+    "type": {
+      "const": "playback.break",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "protocol_version",
+    "type",
+    "sequence"
+  ],
+  "title": "PlaybackBreakControl",
+  "type": "object"
+}

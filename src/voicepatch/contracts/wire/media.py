@@ -4,7 +4,12 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
 from ..capabilities import CapabilityRequest, NegotiatedCapabilities
 from ..identifiers import ConnectionId, ConversationId, ExternalCallId, SessionId
-from .common import ConnectionRejectedResponse, WireAudioFormat, parse_tolerant_model
+from .common import (
+    MAX_SAFE_INTEGER,
+    ConnectionRejectedResponse,
+    WireAudioFormat,
+    parse_tolerant_model,
+)
 
 
 class MediaConnectRequest(BaseModel):
@@ -57,10 +62,57 @@ type MediaHandshakeResponse = Annotated[
     Field(discriminator="type"),
 ]
 
+
+class MediaStartControl(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    protocol_version: Literal[1]
+    type: Literal["media.start"]
+
+
+class MediaStopControl(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    protocol_version: Literal[1]
+    type: Literal["media.stop"]
+
+
+class PlaybackProgressControl(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    protocol_version: Literal[1]
+    type: Literal["playback.progress"]
+    played_sample_count: int = Field(ge=0, le=MAX_SAFE_INTEGER)
+    buffered_sample_count: int = Field(ge=0, le=MAX_SAFE_INTEGER)
+    underrun_count: int = Field(ge=0, le=MAX_SAFE_INTEGER)
+
+
+type MediaClientControl = Annotated[
+    MediaStartControl | MediaStopControl | PlaybackProgressControl,
+    Field(discriminator="type"),
+]
+
+
+class PlaybackBreakControl(BaseModel):
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    protocol_version: Literal[1]
+    type: Literal["playback.break"]
+    sequence: int = Field(ge=1, le=MAX_SAFE_INTEGER)
+
+
+type MediaServerControl = PlaybackBreakControl
+
 __all__ = (
     "MediaAcceptedResponse",
+    "MediaClientControl",
     "MediaConnectRequest",
     "MediaHandshakeRequest",
     "MediaHandshakeResponse",
+    "MediaServerControl",
+    "MediaStartControl",
+    "MediaStopControl",
     "MediaWaitingResponse",
+    "PlaybackBreakControl",
+    "PlaybackProgressControl",
 )

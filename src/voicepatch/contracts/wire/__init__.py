@@ -18,10 +18,16 @@ from .backend import (
 from .common import MAX_SAFE_INTEGER, ConnectionRejectedResponse, WireAudioFormat
 from .media import (
     MediaAcceptedResponse,
+    MediaClientControl,
     MediaConnectRequest,
     MediaHandshakeRequest,
     MediaHandshakeResponse,
+    MediaServerControl,
+    MediaStartControl,
+    MediaStopControl,
     MediaWaitingResponse,
+    PlaybackBreakControl,
+    PlaybackProgressControl,
 )
 
 __all__ = (
@@ -40,10 +46,16 @@ __all__ = (
     "ConnectionRejectedResponse",
     "GatewayAckPayload",
     "MediaAcceptedResponse",
+    "MediaClientControl",
     "MediaConnectRequest",
     "MediaHandshakeRequest",
     "MediaHandshakeResponse",
+    "MediaServerControl",
+    "MediaStartControl",
+    "MediaStopControl",
     "MediaWaitingResponse",
+    "PlaybackBreakControl",
+    "PlaybackProgressControl",
     "SessionAssignedResponse",
     "SessionResumedResponse",
     "UnknownGatewayEventPayload",
