@@ -1,6 +1,6 @@
 import asyncio
 import contextlib
-import secrets
+import hmac
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
@@ -47,6 +47,8 @@ from voicepatch.contracts import (
     RoutingScopeId,
     SessionAssignedResponse,
     SessionContext,
+    SessionId,
+    SessionResumedResponse,
     WireMessageId,
 )
 from voicepatch.observability import NO_OP_TELEMETRY, SafeTelemetry
@@ -59,6 +61,13 @@ from voicepatch.ports import (
     MetricRecord,
     Telemetry,
     TraceRecord,
+)
+
+from .backend_resume import (
+    GatewayReplayBuffer,
+    ReplayOverflow,
+    ReplaySequenceUnavailable,
+    ResumeTokenManager,
 )
 
 HANDSHAKE_ADAPTER = TypeAdapter[BackendHandshakeRequest](cast(Any, BackendHandshakeRequest))
@@ -85,6 +94,8 @@ class BackendWebSocketConfig:
     authentication_timeout_ms: int = 5_000
     handshake_timeout_ms: int = 5_000
     inbound_sequence_capacity: int = 128
+    gateway_replay_capacity: int = 128
+    backend_disconnect_grace_ms: int = 10_000
 
     def __post_init__(self) -> None:
         if self.max_text_message_bytes <= 0:
@@ -97,6 +108,10 @@ class BackendWebSocketConfig:
             raise ValueError("handshake_timeout_ms must be positive")
         if self.inbound_sequence_capacity <= 0:
             raise ValueError("inbound_sequence_capacity must be positive")
+        if self.gateway_replay_capacity <= 0:
+            raise ValueError("gateway_replay_capacity must be positive")
+        if self.backend_disconnect_grace_ms <= 0:
+            raise ValueError("backend_disconnect_grace_ms must be positive")
 
 
 class BackendWebSocketError(RuntimeError):
@@ -293,28 +308,40 @@ class WebSocketBackendConnection:
     def __init__(
         self,
         websocket: WebSocket,
+        authentication: BackendAuthentication,
+        routing_scope: RoutingScopeId,
+        resume_token: str,
         capabilities: CapabilityMap,
         identifiers: IdentifierSource,
         config: BackendWebSocketConfig,
+        on_closed: Callable[["WebSocketBackendConnection"], None],
         telemetry: Telemetry = NO_OP_TELEMETRY,
     ) -> None:
-        self._websocket = websocket
+        self._websocket: WebSocket | None = websocket
+        self._authentication = authentication
+        self._routing_scope = routing_scope
+        self._resume_token = resume_token
         self._capabilities: CapabilityMap = dict(capabilities)
         self._identifiers = identifiers
         self._config = config
+        self._on_closed = on_closed
         self._telemetry = SafeTelemetry(telemetry)
         self._sequencer = _InboundSequencer(config.inbound_sequence_capacity)
+        self._replay = GatewayReplayBuffer(config.gateway_replay_capacity)
         self._incoming: asyncio.Queue[_InboundMessage] = asyncio.Queue(
             config.inbound_message_capacity
         )
         self._send_lock = asyncio.Lock()
+        self._attachment_lock = asyncio.Lock()
         self._closed = asyncio.Event()
+        self._attachment_finished = asyncio.Event()
         self._assignment_ready = asyncio.Event()
         self._reader_task: asyncio.Task[None] | None = None
+        self._grace_task: asyncio.Task[None] | None = None
+        self._reader_finished_enqueued = False
         self._session: WebSocketBackendSession | None = None
         self._assigned_context: SessionContext | None = None
         self._gateway_sequence = 1
-        self._acknowledged_gateway_sequence = 0
         self._outcome_causes: dict[GenerationId, _OutcomeCause] = {}
         self._close_code = status.WS_1013_TRY_AGAIN_LATER
 
@@ -325,6 +352,7 @@ class WebSocketBackendConnection:
     def start(self) -> None:
         if self._reader_task is not None:
             raise RuntimeError("backend WebSocket reader is already started")
+        self._attachment_finished.clear()
         self._reader_task = asyncio.create_task(
             self._read_messages(),
             name="voicepatch:websocket-backend-reader",
@@ -355,13 +383,98 @@ class WebSocketBackendConnection:
                 context=assignment.context,
                 capabilities=assignment.backend_capabilities,
                 subscriptions=tuple(sorted(assignment.subscriptions, key=str)),
-                resume_token=secrets.token_urlsafe(32),
+                resume_token=self._resume_token,
                 next_backend_sequence=self._sequencer.next_sequence,
                 next_gateway_sequence=self._gateway_sequence,
             )
         )
         self._close_code = status.WS_1000_NORMAL_CLOSURE
         self._assignment_ready.set()
+
+    @property
+    def session_id(self) -> SessionId | None:
+        if self._assigned_context is None:
+            return None
+        return self._assigned_context.session_id
+
+    def authorizes_principal(self, authentication: BackendAuthentication) -> bool:
+        return (
+            authentication.principal == self._authentication.principal
+            and self._routing_scope in authentication.routing_scopes
+        )
+
+    def recognizes_token(self, resume_token: str) -> bool:
+        return hmac.compare_digest(resume_token, self._resume_token)
+
+    async def resume(
+        self,
+        websocket: WebSocket,
+        request: BackendResumeRequest,
+        resume_token: str,
+    ) -> None:
+        async with self._attachment_lock:
+            if self._closed.is_set():
+                raise BackendWebSocketProtocolError(
+                    "backend resume grace expired",
+                    code=ErrorCode.FAILED_PRECONDITION,
+                    close_code=status.WS_1008_POLICY_VIOLATION,
+                )
+            if self._websocket is not None:
+                raise BackendWebSocketProtocolError(
+                    "backend session is already attached",
+                    code=ErrorCode.CONFLICT,
+                    close_code=status.WS_1008_POLICY_VIOLATION,
+                )
+            async with self._send_lock:
+                try:
+                    replay = self._replay.messages_after(request.last_gateway_sequence)
+                    self._replay.acknowledge(request.last_gateway_sequence)
+                except ReplaySequenceUnavailable as error:
+                    raise BackendWebSocketProtocolError(
+                        str(error),
+                        code=ErrorCode.FAILED_PRECONDITION,
+                        close_code=status.WS_1008_POLICY_VIOLATION,
+                    ) from error
+                self._record_replay_size()
+                grace = self._grace_task
+                self._grace_task = None
+                if grace is not None:
+                    grace.cancel()
+                    await asyncio.gather(grace, return_exceptions=True)
+                self._websocket = websocket
+                self._attachment_finished.clear()
+                try:
+                    await websocket.send_json(
+                        SessionResumedResponse(
+                            protocol_version=1,
+                            type="session.resumed",
+                            session_id=request.session_id,
+                            resume_token=resume_token,
+                            next_backend_sequence=self._sequencer.next_sequence,
+                            next_gateway_sequence=self._gateway_sequence,
+                        ).model_dump(mode="json")
+                    )
+                    self._resume_token = resume_token
+                    for message in replay:
+                        await websocket.send_json(message)
+                except (WebSocketDisconnect, RuntimeError) as error:
+                    self._websocket = None
+                    self._attachment_finished.set()
+                    self._start_grace()
+                    raise BackendWebSocketDisconnected(
+                        "backend WebSocket disconnected during resume"
+                    ) from error
+            self._reader_task = asyncio.create_task(
+                self._read_messages(),
+                name="voicepatch:websocket-backend-reader",
+            )
+            self._telemetry.record_metric(
+                MetricRecord(
+                    "voicepatch_backend_replayed_messages_total",
+                    MetricKind.COUNTER,
+                    len(replay),
+                )
+            )
 
     async def send_event(self, event: BackendEvent) -> None:
         cause = self._event_cause(event)
@@ -376,7 +489,7 @@ class WebSocketBackendConnection:
             tracestate=cause.tracestate if cause is not None else None,
             payload=event,
         )
-        await self._send_model(envelope)
+        await self._send_replayable(envelope)
 
     async def send_result(self, result: CommandResult) -> None:
         record = self._sequencer.command_record(WireMessageId(result.message_id))
@@ -398,13 +511,12 @@ class WebSocketBackendConnection:
 
     async def accept_ack(self, envelope: BackendClientControlEnvelope) -> None:
         acknowledged = envelope.payload.acknowledged_sequence
-        if acknowledged < self._acknowledged_gateway_sequence:
-            await self.close(status.WS_1002_PROTOCOL_ERROR, "acknowledgement moved backwards")
-            raise BackendWebSocketProtocolError("gateway acknowledgement moved backwards")
-        if acknowledged >= self._gateway_sequence:
-            await self.close(status.WS_1002_PROTOCOL_ERROR, "acknowledgement exceeds sent sequence")
-            raise BackendWebSocketProtocolError("gateway acknowledgement exceeds sent sequence")
-        self._acknowledged_gateway_sequence = acknowledged
+        try:
+            self._replay.acknowledge(acknowledged)
+        except ReplaySequenceUnavailable as error:
+            await self.close(status.WS_1002_PROTOCOL_ERROR, str(error))
+            raise BackendWebSocketProtocolError(str(error)) from error
+        self._record_replay_size()
 
     async def _send_result(self, result: CommandResult, record: _InboundRecord) -> None:
         command = record.envelope
@@ -421,22 +533,32 @@ class WebSocketBackendConnection:
             tracestate=command.tracestate,
             payload=result,
         )
-        await self._send_model(envelope)
+        await self._send_replayable(envelope)
 
     async def next_message(self) -> _InboundMessage:
         return await self._incoming.get()
 
-    async def wait_closed(self) -> None:
-        await self._closed.wait()
+    async def wait_attachment_finished(self) -> None:
+        await self._attachment_finished.wait()
 
     async def close(self, code: int, reason: str) -> None:
         if self._closed.is_set():
             return
-        if self._websocket.application_state is WebSocketState.CONNECTED:
+        websocket = self._websocket
+        if websocket is not None and websocket.application_state is WebSocketState.CONNECTED:
             with contextlib.suppress(WebSocketDisconnect, RuntimeError):
-                await self._websocket.close(code, reason)
+                await websocket.close(code, reason)
+        self._websocket = None
         self._closed.set()
+        self._attachment_finished.set()
         self._assignment_ready.set()
+        grace = self._grace_task
+        self._grace_task = None
+        if grace is not None and grace is not asyncio.current_task():
+            grace.cancel()
+            await asyncio.gather(grace, return_exceptions=True)
+        self._finish_reader(BackendWebSocketDisconnected(reason))
+        self._on_closed(self)
 
     async def aclose(self) -> None:
         await self.close(self._close_code, "connection closed")
@@ -447,11 +569,15 @@ class WebSocketBackendConnection:
 
     async def _read_messages(self) -> None:
         error: BackendWebSocketError | None = None
+        detached = False
         try:
             while True:
-                message = await self._websocket.receive()
+                websocket = self._websocket
+                if websocket is None:
+                    return
+                message = await websocket.receive()
                 if message["type"] == "websocket.disconnect":
-                    error = BackendWebSocketDisconnected("backend WebSocket disconnected")
+                    detached = True
                     return
                 text = message.get("text")
                 if text is None:
@@ -485,27 +611,113 @@ class WebSocketBackendConnection:
                     await self.close(status.WS_1009_MESSAGE_TOO_BIG, "input queue full")
                     return
         except WebSocketDisconnect:
-            error = BackendWebSocketDisconnected("backend WebSocket disconnected")
+            detached = True
         except asyncio.CancelledError:
             raise
         except Exception:
             error = BackendWebSocketError("backend WebSocket reader failed")
             await self.close(status.WS_1011_INTERNAL_ERROR, "internal error")
         finally:
-            self._closed.set()
-            self._finish_reader(error)
+            if detached:
+                await self._detach()
+            elif error is not None:
+                await self.close(self._close_code, str(error))
+
+    async def _detach(self) -> None:
+        async with self._attachment_lock:
+            if self._closed.is_set() or self._websocket is None:
+                return
+            self._websocket = None
+            self._attachment_finished.set()
+            self._reader_task = None
+            self._telemetry.record_metric(
+                MetricRecord(
+                    "voicepatch_backend_disconnects_total",
+                    MetricKind.COUNTER,
+                    1,
+                )
+            )
+            self._start_grace()
+
+    def _start_grace(self) -> None:
+        self._grace_task = asyncio.create_task(
+            self._expire_grace(),
+            name="voicepatch:websocket-backend-grace",
+        )
+
+    async def _expire_grace(self) -> None:
+        try:
+            await asyncio.sleep(self._config.backend_disconnect_grace_ms / 1_000)
+            self._telemetry.record_metric(
+                MetricRecord(
+                    "voicepatch_backend_resume_grace_expirations_total",
+                    MetricKind.COUNTER,
+                    1,
+                )
+            )
+            await self.close(status.WS_1008_POLICY_VIOLATION, "backend resume grace expired")
+        except asyncio.CancelledError:
+            raise
 
     async def _send_model(self, model: BaseModel) -> None:
-        if self._closed.is_set():
-            raise BackendWebSocketDisconnected("backend WebSocket is closed")
+        disconnected = False
+        send_error: Exception | None = None
         async with self._send_lock:
+            if self._closed.is_set():
+                raise BackendWebSocketDisconnected("backend WebSocket is closed")
+            websocket = self._websocket
+            if websocket is None:
+                raise BackendWebSocketDisconnected("backend WebSocket is detached")
             try:
-                await self._websocket.send_json(model.model_dump(mode="json"))
+                await websocket.send_json(model.model_dump(mode="json"))
             except (WebSocketDisconnect, RuntimeError) as error:
-                self._closed.set()
-                raise BackendWebSocketDisconnected("backend WebSocket send failed") from error
+                disconnected = True
+                send_error = error
+        if disconnected:
+            await self._detach()
+            assert send_error is not None
+            raise BackendWebSocketDisconnected("backend WebSocket send failed") from send_error
+
+    async def _send_replayable(self, model: BaseModel) -> None:
+        message = model.model_dump(mode="json")
+        sequence = message.get("sequence")
+        if not isinstance(sequence, int):
+            raise BackendWebSocketProtocolError("replayable message has no sequence")
+        disconnected = False
+        async with self._send_lock:
+            if self._closed.is_set():
+                raise BackendWebSocketDisconnected("backend WebSocket is closed")
+            try:
+                self._replay.append(sequence, message)
+            except ReplayOverflow as error:
+                self._telemetry.record_metric(
+                    MetricRecord(
+                        "voicepatch_backend_replay_overflows_total",
+                        MetricKind.COUNTER,
+                        1,
+                    )
+                )
+                await self.close(status.WS_1008_POLICY_VIOLATION, str(error))
+                raise BackendWebSocketProtocolError(
+                    str(error),
+                    code=ErrorCode.RESOURCE_EXHAUSTED,
+                    close_code=status.WS_1008_POLICY_VIOLATION,
+                ) from error
+            self._record_replay_size()
+            websocket = self._websocket
+            if websocket is None:
+                return
+            try:
+                await websocket.send_json(message)
+            except (WebSocketDisconnect, RuntimeError):
+                disconnected = True
+        if disconnected:
+            await self._detach()
 
     def _finish_reader(self, error: BackendWebSocketError | None) -> None:
+        if self._reader_finished_enqueued:
+            return
+        self._reader_finished_enqueued = True
         while self._incoming.full():
             self._incoming.get_nowait()
         self._incoming.put_nowait(_ReaderFinished(error))
@@ -595,6 +807,16 @@ class WebSocketBackendConnection:
             )
         )
 
+    def _record_replay_size(self) -> None:
+        self._telemetry.record_metric(
+            MetricRecord(
+                "voicepatch_backend_replay_buffered_messages",
+                MetricKind.HISTOGRAM,
+                len(self._replay),
+                unit="messages",
+            )
+        )
+
 
 class BackendWebSocketEndpoint:
     def __init__(
@@ -614,7 +836,9 @@ class BackendWebSocketEndpoint:
         self._identifiers = identifiers
         self._config = config or BackendWebSocketConfig()
         self._select_routing_scope = routing_scope_selector or _single_routing_scope
-        self._telemetry = telemetry
+        self._telemetry = SafeTelemetry(telemetry)
+        self._resume_tokens = ResumeTokenManager()
+        self._sessions: dict[SessionId, WebSocketBackendConnection] = {}
 
     async def handle(self, websocket: WebSocket) -> None:
         credentials = _credentials(websocket)
@@ -639,12 +863,7 @@ class BackendWebSocketEndpoint:
         try:
             request = await self._receive_handshake(websocket)
             if isinstance(request, BackendResumeRequest):
-                await self._reject(
-                    websocket,
-                    ErrorCode.FAILED_PRECONDITION,
-                    "backend resume is not available",
-                    status.WS_1008_POLICY_VIOLATION,
-                )
+                await self._resume(websocket, authentication, request)
                 return
             routing_scope = self._select_routing_scope(authentication, credentials)
         except BackendWebSocketProtocolError as error:
@@ -661,9 +880,13 @@ class BackendWebSocketEndpoint:
 
         connection = WebSocketBackendConnection(
             websocket,
+            authentication,
+            routing_scope,
+            self._resume_tokens.issue(),
             self._capabilities,
             self._identifiers,
             self._config,
+            self._forget_connection,
             self._telemetry,
         )
         await websocket.send_json(
@@ -683,30 +906,94 @@ class BackendWebSocketEndpoint:
                 )
             )
         )
-        closed_task = asyncio.create_task(connection.wait_closed())
+        attachment_task = asyncio.create_task(connection.wait_attachment_finished())
+        retained = False
         try:
             done, _ = await asyncio.wait(
-                (admission_task, closed_task),
+                (admission_task, attachment_task),
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if admission_task not in done:
                 admission_task.cancel()
                 await asyncio.gather(admission_task, return_exceptions=True)
-                await closed_task
                 return
             assignment = await admission_task
+            self._sessions[assignment.context.session_id] = connection
             await connection.announce_assignment(assignment)
-            await closed_task
+            retained = True
+            await attachment_task
         except AdmissionRejected:
             pass
         except Exception:
             await connection.close(status.WS_1011_INTERNAL_ERROR, "internal error")
         finally:
-            for task in (admission_task, closed_task):
+            for task in (admission_task, attachment_task):
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(admission_task, closed_task, return_exceptions=True)
-            await connection.aclose()
+            await asyncio.gather(admission_task, attachment_task, return_exceptions=True)
+            if not retained:
+                await connection.aclose()
+
+    async def _resume(
+        self,
+        websocket: WebSocket,
+        authentication: BackendAuthentication,
+        request: BackendResumeRequest,
+    ) -> None:
+        connection = self._sessions.get(request.session_id)
+        if connection is None:
+            self._record_resume("unavailable")
+            await self._reject(
+                websocket,
+                ErrorCode.FAILED_PRECONDITION,
+                "backend session is not resumable",
+                status.WS_1008_POLICY_VIOLATION,
+            )
+            return
+        if not connection.authorizes_principal(authentication):
+            self._record_resume("principal_rejected")
+            await self._reject(
+                websocket,
+                ErrorCode.PERMISSION_DENIED,
+                "backend principal cannot resume this session",
+                status.WS_1008_POLICY_VIOLATION,
+            )
+            return
+        if not self._resume_tokens.verify(request.resume_token) or not connection.recognizes_token(
+            request.resume_token
+        ):
+            self._record_resume("token_rejected")
+            await self._reject(
+                websocket,
+                ErrorCode.UNAUTHENTICATED,
+                "invalid backend resume token",
+                status.WS_1008_POLICY_VIOLATION,
+            )
+            return
+        try:
+            await connection.resume(websocket, request, self._resume_tokens.issue())
+            self._record_resume("accepted")
+            await connection.wait_attachment_finished()
+        except BackendWebSocketDisconnected:
+            return
+        except BackendWebSocketProtocolError as error:
+            self._record_resume("state_rejected")
+            await self._reject(websocket, error.code, str(error), error.close_code)
+
+    def _forget_connection(self, connection: WebSocketBackendConnection) -> None:
+        session_id = connection.session_id
+        if session_id is not None and self._sessions.get(session_id) is connection:
+            del self._sessions[session_id]
+
+    def _record_resume(self, outcome: str) -> None:
+        self._telemetry.record_metric(
+            MetricRecord(
+                "voicepatch_backend_resumes_total",
+                MetricKind.COUNTER,
+                1,
+                attributes=(("outcome", outcome),),
+            )
+        )
 
     async def _receive_handshake(
         self, websocket: WebSocket

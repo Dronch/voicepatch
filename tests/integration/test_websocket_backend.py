@@ -42,6 +42,7 @@ from voicepatch.contracts import (
     SessionPrincipal,
     SpeechObservation,
     SpeechSegment,
+    SubjectId,
     TranscriptEvent,
     TranscriptKind,
     TurnId,
@@ -95,6 +96,23 @@ class _RejectingAuthenticator:
         credentials: WebSocketCredentials,
     ) -> BackendAuthentication:
         raise AuthenticationRejected(self._code, "authentication rejected")
+
+
+class _HeaderBackendAuthenticator:
+    async def authenticate_backend(
+        self,
+        credentials: WebSocketCredentials,
+    ) -> BackendAuthentication:
+        headers = dict(credentials.headers)
+        subject = headers.get("x-backend-subject", "backend-a")
+        return BackendAuthentication(
+            principal=BackendPrincipal(
+                subject_id=SubjectId(subject),
+                authentication_method="test",
+                verified=True,
+            ),
+            routing_scopes=frozenset({SCOPE}),
+        )
 
 
 class _ReadyServer(uvicorn.Server):
@@ -226,8 +244,12 @@ def _registry(
 def _app(
     registry: SessionRegistry,
     *,
-    authenticator: _BackendAuthenticator | _RejectingAuthenticator | None = None,
+    authenticator: (
+        _BackendAuthenticator | _RejectingAuthenticator | _HeaderBackendAuthenticator | None
+    ) = None,
     max_text_message_bytes: int = 64 * 1024,
+    gateway_replay_capacity: int = 128,
+    backend_disconnect_grace_ms: int = 10_000,
     telemetry: Telemetry = NO_OP_TELEMETRY,
 ) -> Any:
     endpoint = BackendWebSocketEndpoint(
@@ -238,6 +260,8 @@ def _app(
         config=BackendWebSocketConfig(
             max_text_message_bytes=max_text_message_bytes,
             inbound_message_capacity=8,
+            gateway_replay_capacity=gateway_replay_capacity,
+            backend_disconnect_grace_ms=backend_disconnect_grace_ms,
         ),
         telemetry=telemetry,
     )
@@ -532,6 +556,159 @@ async def test_backend_sequence_gap_closes_connection() -> None:
 
         assert closed.value.rcvd is not None
         assert closed.value.rcvd.code == status.WS_1002_PROTOCOL_ERROR
+
+    await _wait_until(lambda: registry.active_session_count == 0)
+    await registry.aclose()
+
+
+@pytest.mark.asyncio
+async def test_backend_resume_replays_missing_messages_without_repeating_command() -> None:
+    journal = RecordingEventJournal()
+    registry = _registry(SystemClock(), event_journal=journal)
+    telemetry = TelemetryRecorder()
+
+    async with _serve(_app(registry, telemetry=telemetry)) as uri:
+        async with connect(uri) as websocket:
+            await websocket.send('{"protocol_version":1,"type":"backend.connect"}')
+            assert (await _receive_json(websocket))["type"] == "backend.waiting"
+            media_task = asyncio.create_task(
+                registry.admit_media(
+                    MediaAdmission(
+                        authentication=SessionAuthentication(
+                            principal=SessionPrincipal(),
+                            routing_scope=SCOPE,
+                        ),
+                        transport=FakeMediaTransport(),
+                        config=_runtime_config(),
+                    )
+                )
+            )
+            assigned = await _receive_json(websocket)
+            assignment = await media_task
+            started = await _receive_json(websocket)
+            command = GenerationStartCommand(
+                message_id=MessageId(uuid4()),
+                session_id=assignment.context.session_id,
+                turn_id=TurnId(uuid4()),
+                generation_id=GenerationId(uuid4()),
+            )
+            encoded = _command_envelope(command, 1)
+
+            await websocket.send(encoded)
+            result = await _receive_command_result(websocket, command.message_id)
+
+        for _ in range(10):
+            await asyncio.sleep(0)
+
+        async with connect(uri) as resumed_websocket:
+            await resumed_websocket.send(
+                json.dumps(
+                    {
+                        "protocol_version": 1,
+                        "type": "backend.resume",
+                        "session_id": str(assignment.context.session_id),
+                        "resume_token": assigned["resume_token"],
+                        "last_gateway_sequence": started["sequence"],
+                    }
+                )
+            )
+            resumed = await _receive_json(resumed_websocket)
+            replayed = await _receive_json(resumed_websocket)
+            await resumed_websocket.send(encoded)
+            duplicate = await _receive_command_result(resumed_websocket, command.message_id)
+
+            assert resumed["type"] == "session.resumed"
+            assert resumed["resume_token"] != assigned["resume_token"]
+            assert resumed["next_backend_sequence"] == 2
+            assert resumed["next_gateway_sequence"] == result["sequence"] + 1
+            assert replayed == result
+            assert duplicate["payload"] == result["payload"]
+            assert duplicate["sequence"] == result["sequence"] + 1
+            assert (
+                sum(isinstance(record, GenerationStartCommand) for record in journal.records) == 1
+            )
+            assert any(
+                metric.name == "voicepatch_backend_resumes_total"
+                and metric.attributes == (("outcome", "accepted"),)
+                for metric in telemetry.metrics
+            )
+            assert all(
+                name not in {"session_id", "message_id", "resume_token"}
+                for metric in telemetry.metrics
+                for name, _ in metric.attributes
+            )
+
+            await assignment.runtime.request_shutdown()
+            while True:
+                message = await _receive_json(resumed_websocket)
+                if message.get("payload", {}).get("type") == "session.closed":
+                    break
+
+    await _wait_until(lambda: registry.active_session_count == 0)
+    await registry.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("resume_subject", "change_token", "expected_code"),
+    [
+        ("backend-a", True, ErrorCode.UNAUTHENTICATED),
+        ("backend-b", False, ErrorCode.PERMISSION_DENIED),
+    ],
+)
+async def test_backend_resume_rejects_invalid_identity(
+    resume_subject: str,
+    change_token: bool,
+    expected_code: ErrorCode,
+) -> None:
+    registry = _registry(SystemClock())
+
+    async with _serve(_app(registry, authenticator=_HeaderBackendAuthenticator())) as uri:
+        async with connect(uri, additional_headers={"x-backend-subject": "backend-a"}) as websocket:
+            await websocket.send('{"protocol_version":1,"type":"backend.connect"}')
+            assert (await _receive_json(websocket))["type"] == "backend.waiting"
+            media_task = asyncio.create_task(
+                registry.admit_media(
+                    MediaAdmission(
+                        authentication=SessionAuthentication(
+                            principal=SessionPrincipal(),
+                            routing_scope=SCOPE,
+                        ),
+                        transport=FakeMediaTransport(),
+                        config=_runtime_config(),
+                    )
+                )
+            )
+            assigned = await _receive_json(websocket)
+            assignment = await media_task
+            started = await _receive_json(websocket)
+
+        for _ in range(10):
+            await asyncio.sleep(0)
+
+        token = "invalid-token" if change_token else assigned["resume_token"]
+        async with connect(
+            uri,
+            additional_headers={"x-backend-subject": resume_subject},
+        ) as resume_websocket:
+            await resume_websocket.send(
+                json.dumps(
+                    {
+                        "protocol_version": 1,
+                        "type": "backend.resume",
+                        "session_id": str(assignment.context.session_id),
+                        "resume_token": token,
+                        "last_gateway_sequence": started["sequence"],
+                    }
+                )
+            )
+
+            rejected = await _receive_json(resume_websocket)
+
+            assert rejected["type"] == "connection.rejected"
+            assert rejected["error"]["code"] == expected_code.value
+
+        await assignment.runtime.request_shutdown()
 
     await _wait_until(lambda: registry.active_session_count == 0)
     await registry.aclose()
