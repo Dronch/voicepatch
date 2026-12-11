@@ -265,6 +265,7 @@ class SessionRuntime:
         self._shutdown_requested = False
         self._run_started_at_ns: int | None = None
         self._first_backend_command_received = False
+        self._backend_available = True
 
     @property
     def state(self) -> SessionState:
@@ -548,8 +549,31 @@ class SessionRuntime:
             await self._put_control(_TranscriptReceived(event))
 
     async def _read_backend_commands(self, backend: BackendSession) -> None:
-        async for command in backend.commands():
-            await self._put_control(_BackendCommandReceived(command))
+        try:
+            async for command in backend.commands():
+                await self._put_control(_BackendCommandReceived(command))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            await self._report_backend_termination()
+            return
+
+    async def _report_backend_termination(self) -> None:
+        self._backend_available = False
+        await self._put_control(
+            _ShutdownRequested(
+                SessionTerminated(
+                    outcome=SessionOutcome.FAILED,
+                    error=ErrorInfo(
+                        error_id=ErrorId(self._dependencies.identifiers.next_uuid()),
+                        code=ErrorCode.UNAVAILABLE,
+                        message="backend command stream terminated",
+                        scope=ErrorScope.SESSION,
+                        retryable=True,
+                    ),
+                )
+            )
+        )
 
     async def _report_generation_termination(self, event: GenerationTerminated) -> None:
         await self._put_control(event)
@@ -672,7 +696,8 @@ class SessionRuntime:
             await self._dependencies.event_journal.append(effect.command)
             return
         if isinstance(effect, _SendCommandResult):
-            await handles.backend.send_result(effect.result)
+            if self._backend_available:
+                await handles.backend.send_result(effect.result)
             await self._dependencies.event_journal.append(effect.result)
             return
         if isinstance(
@@ -797,7 +822,8 @@ class SessionRuntime:
             raise SessionEffectError(f"unsupported session effect: {type(effect).__name__}")
         if not should_emit_backend_event(event.type, self._subscriptions):
             return
-        await handles.backend.send_event(event)
+        if self._backend_available:
+            await handles.backend.send_event(event)
         await self._dependencies.event_journal.append(event)
 
     def _apply_turn_event(self, event: TurnEvent) -> None:

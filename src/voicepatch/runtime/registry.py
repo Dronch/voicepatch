@@ -1,8 +1,8 @@
 import asyncio
 from collections import defaultdict, deque
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Coroutine, Mapping
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
@@ -20,6 +20,7 @@ from voicepatch.contracts import (
     SessionAuthentication,
     SessionContext,
     SessionId,
+    SessionOutcome,
 )
 from voicepatch.observability import NO_OP_TELEMETRY, TelemetryEmitter
 from voicepatch.ports import (
@@ -157,7 +158,12 @@ class SessionRegistry:
         self._reserved_count = 0
         self._matches: set[_Match] = set()
         self._active: dict[SessionId, asyncio.Task[None]] = {}
+        self._active_runtimes: dict[SessionId, SessionRuntime] = {}
+        self._idle = asyncio.Event()
+        self._idle.set()
+        self._task_group: asyncio.TaskGroup | None = None
         self._closed = False
+        self._disposed = False
 
     @property
     def pending_media_count(self) -> int:
@@ -170,6 +176,13 @@ class SessionRegistry:
     @property
     def active_session_count(self) -> int:
         return len(self._active)
+
+    def bind_task_group(self, task_group: asyncio.TaskGroup) -> None:
+        if self._task_group is not None:
+            raise RuntimeError("session registry task group is already bound")
+        if self._matches or self._active:
+            raise RuntimeError("session registry task group must be bound before admission")
+        self._task_group = task_group
 
     async def admit_media(self, admission: MediaAdmission) -> SessionAssignment:
         try:
@@ -227,6 +240,18 @@ class SessionRegistry:
         return await self._wait(record, "backend")
 
     async def aclose(self) -> None:
+        await self.begin_draining()
+        async with self._lock:
+            if self._disposed:
+                return
+            self._disposed = True
+            matches = [match.task for match in self._matches if match.task is not None]
+            active = list(self._active.values())
+        for task in (*matches, *active):
+            task.cancel()
+        await asyncio.gather(*matches, *active, return_exceptions=True)
+
+    async def begin_draining(self) -> None:
         async with self._lock:
             if self._closed:
                 return
@@ -234,22 +259,27 @@ class SessionRegistry:
             media = [record for scope in self._scopes.values() for record in scope.media]
             backends = [record for scope in self._scopes.values() for record in scope.backends]
             for media_record in media:
-                self._reject_record(media_record, ErrorCode.CANCELLED, "session registry closed")
+                self._reject_record(media_record, ErrorCode.CANCELLED, "session registry draining")
             for backend_record in backends:
-                self._reject_record(backend_record, ErrorCode.CANCELLED, "session registry closed")
+                self._reject_record(
+                    backend_record, ErrorCode.CANCELLED, "session registry draining"
+                )
             self._set_pending("media", 0)
             self._set_pending("backend", 0)
             self._scopes.clear()
-            matches = [match.task for match in self._matches if match.task is not None]
-            active = list(self._active.values())
+            runtimes = tuple(self._active_runtimes.values())
         await asyncio.gather(
             *(record.value.transport.aclose() for record in media),
             *(record.value.connection.aclose() for record in backends),
             return_exceptions=True,
         )
-        for task in (*matches, *active):
-            task.cancel()
-        await asyncio.gather(*matches, *active, return_exceptions=True)
+        await asyncio.gather(
+            *(self._request_runtime_drain(runtime) for runtime in runtimes),
+            return_exceptions=True,
+        )
+
+    async def wait_drained(self) -> None:
+        await self._idle.wait()
 
     async def _enqueue_media(self, record: _PendingMedia) -> None:
         async with self._lock:
@@ -358,7 +388,10 @@ class SessionRegistry:
                 match = _Match(media, backend)
                 self._reserved_count += 1
                 self._matches.add(match)
-                match.task = asyncio.create_task(self._complete_match(match))
+                match.task = self._create_task(
+                    self._complete_match(match),
+                    "voicepatch:admission-match",
+                )
             self._remove_empty_scope(scope_id)
 
     async def _complete_match(self, match: _Match) -> None:
@@ -408,12 +441,17 @@ class SessionRegistry:
                     reject = False
                     self._finalize_match_locked(match)
                     match.media.state = match.backend.state = "assigned"
-                    task = asyncio.create_task(
+                    task = self._create_task(
                         self._run_active(
-                            context.session_id, runtime, match.backend.value.connection
-                        )
+                            context.session_id,
+                            runtime,
+                            match.backend.value.connection,
+                        ),
+                        f"voicepatch:session:{context.session_id}",
                     )
                     self._active[context.session_id] = task
+                    self._active_runtimes[context.session_id] = runtime
+                    self._idle.clear()
                     self._telemetry.metric(
                         "voicepatch_registry_sessions_active", MetricKind.UP_DOWN_COUNTER, 1
                     )
@@ -467,10 +505,35 @@ class SessionRegistry:
             await connection.aclose()
             async with self._lock:
                 if self._active.pop(session_id, None) is not None:
+                    self._active_runtimes.pop(session_id, None)
                     self._telemetry.metric(
                         "voicepatch_registry_sessions_active", MetricKind.UP_DOWN_COUNTER, -1
                     )
+                if not self._active:
+                    self._idle.set()
                 self._schedule_locked()
+
+    async def _request_runtime_drain(self, runtime: SessionRuntime) -> None:
+        if not runtime.running:
+            try:
+                await runtime.wait_started()
+            except Exception:
+                return
+        if not runtime.running:
+            return
+        try:
+            await runtime.request_shutdown(SessionOutcome.CANCELLED)
+        except RuntimeError:
+            return
+
+    def _create_task(
+        self,
+        operation: Coroutine[Any, Any, None],
+        name: str,
+    ) -> asyncio.Task[None]:
+        if self._task_group is not None:
+            return self._task_group.create_task(operation, name=name)
+        return asyncio.create_task(operation, name=name)
 
     def _create_context(self, admission: MediaAdmission) -> SessionContext:
         identifiers = self._dependencies.identifiers

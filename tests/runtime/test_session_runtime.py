@@ -16,9 +16,12 @@ from voicepatch.contracts import (
     AudioFormat,
     ConnectionId,
     ConversationId,
+    ErrorCode,
     NegotiatedCapabilities,
+    SessionClosedEvent,
     SessionContext,
     SessionId,
+    SessionOutcome,
 )
 from voicepatch.ports import MetricRecord, StructuredLogRecord, TraceRecord, TraceStatus
 from voicepatch.runtime.state import BackendLinkPhase, SessionLifecycle
@@ -26,6 +29,7 @@ from voicepatch.runtime.timing import DeadlineExceeded
 from voicepatch.testing import (
     AsyncGate,
     AsyncOperationScenario,
+    AsyncStreamScenario,
     DeterministicIdentifierSource,
     FakeBackendProvider,
     FakeMediaTransport,
@@ -190,6 +194,30 @@ async def test_session_runtime_completes_and_closes_owned_handles() -> None:
         for metric in fakes.telemetry.metrics
         for _, value in metric.attributes
     )
+
+
+@pytest.mark.asyncio
+async def test_backend_stream_failure_has_explicit_terminal_outcome() -> None:
+    context = _context()
+    fakes = _fakes(
+        backend=FakeBackendProvider(
+            AsyncStreamScenario(
+                end=AsyncOperationScenario(error=RuntimeError("backend disconnected"))
+            )
+        )
+    )
+    runtime = _runtime(context, fakes)
+
+    state = await runtime.run()
+
+    assert state.lifecycle is SessionLifecycle.TERMINATED
+    assert state.terminal_outcome is SessionOutcome.FAILED
+    closed = next(
+        record for record in fakes.journal.records if isinstance(record, SessionClosedEvent)
+    )
+    assert isinstance(closed, SessionClosedEvent)
+    assert closed.error is not None
+    assert closed.error.code is ErrorCode.UNAVAILABLE
 
 
 class _FailingTelemetry:

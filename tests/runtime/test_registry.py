@@ -260,3 +260,25 @@ async def test_cancellation_during_matching_closes_both_owned_connections() -> N
     assert registry.pending_backend_count == 0
 
     await registry.aclose()
+
+
+@pytest.mark.asyncio
+async def test_registry_drain_closes_admission_before_sessions_finish() -> None:
+    registry = _registry(ManualClock())
+    pair = _pair()
+    media_task = asyncio.create_task(registry.admit_media(pair.media))
+    backend_task = asyncio.create_task(registry.admit_backend(pair.backend))
+    assignment, _ = await asyncio.gather(media_task, backend_task)
+    await assignment.runtime.wait_started()
+
+    await registry.begin_draining()
+    with pytest.raises(AdmissionRejected) as rejected:
+        await registry.admit_media(_pair().media)
+    await registry.wait_drained()
+
+    assert rejected.value.code is ErrorCode.UNAVAILABLE
+    assert registry.active_session_count == 0
+    assert pair.transport.closed
+    assert pair.connection.closed
+
+    await registry.aclose()
