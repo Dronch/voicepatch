@@ -47,3 +47,10 @@ repos:
         language: system
         pass_filenames: false
         files: ^src/voicepatch/contracts/.*\.py$|^scripts/generate_json_schemas\.py$|^schemas/json/v1/
+
+      - id: browser-check
+        name: browser client
+        entry: make browser-test
+        language: system
+        pass_filenames: false
+        files: ^examples/browser/|^tests/browser/|^Makefile$

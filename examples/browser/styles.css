@@ -1,0 +1,38 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  margin: 4rem auto;
+  max-width: 46rem;
+  padding: 0 1.5rem;
+}
+
+input {
+  box-sizing: border-box;
+  display: block;
+  margin: 0.5rem 0 1rem;
+  padding: 0.6rem;
+  width: 100%;
+}
+
+.actions {
+  display: flex;
+  gap: 0.75rem;
+}
+
+button {
+  padding: 0.6rem 1rem;
+}
+
+output,
+pre {
+  display: block;
+  padding: 0.75rem;
+  white-space: pre-wrap;
+}

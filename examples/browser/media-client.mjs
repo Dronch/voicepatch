@@ -1,0 +1,270 @@
+const PROTOCOL_VERSION = 1;
+const PCM_FORMAT = "pcm_s16le";
+
+export class VoicePatchMediaClient {
+  constructor(options = {}) {
+    this.inputSampleRate = options.inputSampleRate ?? 16000;
+    this.outputSampleRate = options.outputSampleRate ?? 24000;
+    this.captureChunkMs = options.captureChunkMs ?? 20;
+    this.playbackCapacityMs = options.playbackCapacityMs ?? 2000;
+    this.workletModuleUrl = options.workletModuleUrl ?? new URL(
+      "./audio-worklets.mjs",
+      import.meta.url,
+    );
+    this.webSocketFactory = options.webSocketFactory ?? ((url) => new WebSocket(url));
+    this.audioContextFactory = options.audioContextFactory ?? (() => new AudioContext());
+    this.workletNodeFactory = options.workletNodeFactory ?? (
+      (context, name, nodeOptions) => new AudioWorkletNode(context, name, nodeOptions)
+    );
+    this.mediaDevices = options.mediaDevices ?? navigator.mediaDevices;
+    this.onStatus = options.onStatus ?? (() => {});
+    this.onDiagnostics = options.onDiagnostics ?? (() => {});
+    this.socket = null;
+    this.audioContext = null;
+    this.mediaStream = null;
+    this.captureNode = null;
+    this.playbackNode = null;
+    this.status = "disconnected";
+    this.diagnostics = {
+      connectionState: this.status,
+      sessionId: null,
+      inputFormat: null,
+      outputFormat: null,
+      bufferedSampleCount: 0,
+      droppedSampleCount: 0,
+      underrunCount: 0,
+    };
+  }
+
+  async connect(url) {
+    if (this.status !== "disconnected") {
+      throw new Error("media client is already active");
+    }
+    this.setStatus("preparing_audio");
+    try {
+      await this.prepareAudio();
+      this.setStatus("connecting");
+      await this.openSocket(url);
+    } catch (error) {
+      const socket = this.socket;
+      if (socket && socket.readyState < 2) {
+        socket.close(1000, "connection failed");
+      }
+      await this.releaseResources();
+      this.setStatus("disconnected", "Connection failed; reconnect starts a new session.");
+      throw error;
+    }
+  }
+
+  async disconnect() {
+    const socket = this.socket;
+    if (socket?.readyState === 1) {
+      socket.send(JSON.stringify({ protocol_version: PROTOCOL_VERSION, type: "media.stop" }));
+      socket.close(1000, "client stopped");
+    }
+    await this.releaseResources();
+    this.setStatus("disconnected", "Disconnected; reconnect starts a new session.");
+  }
+
+  async prepareAudio() {
+    this.audioContext = this.audioContextFactory();
+    const resumed = this.audioContext.resume();
+    this.mediaStream = await this.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+      },
+    });
+    await this.audioContext.audioWorklet.addModule(this.workletModuleUrl);
+    const captureChunkSamples = Math.round(
+      (this.inputSampleRate * this.captureChunkMs) / 1000,
+    );
+    this.captureNode = this.workletNodeFactory(this.audioContext, "voicepatch-capture", {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [1],
+      channelCount: 1,
+      channelCountMode: "explicit",
+      processorOptions: {
+        targetSampleRate: this.inputSampleRate,
+        chunkSamples: captureChunkSamples,
+      },
+    });
+    this.playbackNode = this.workletNodeFactory(this.audioContext, "voicepatch-playback", {
+      numberOfInputs: 0,
+      numberOfOutputs: 1,
+      outputChannelCount: [1],
+      processorOptions: {
+        sourceSampleRate: this.outputSampleRate,
+        capacityMs: this.playbackCapacityMs,
+      },
+    });
+    const microphone = this.audioContext.createMediaStreamSource(this.mediaStream);
+    const mute = this.audioContext.createGain();
+    mute.gain.value = 0;
+    microphone.connect(this.captureNode);
+    this.captureNode.connect(mute);
+    mute.connect(this.audioContext.destination);
+    this.playbackNode.connect(this.audioContext.destination);
+    this.captureNode.port.onmessage = ({ data }) => this.handleCaptureMessage(data);
+    this.playbackNode.port.onmessage = ({ data }) => this.handlePlaybackMessage(data);
+    await resumed;
+  }
+
+  openSocket(url) {
+    return new Promise((resolve, reject) => {
+      const socket = this.webSocketFactory(url);
+      this.socket = socket;
+      socket.binaryType = "arraybuffer";
+      let settled = false;
+      const fail = (error) => {
+        if (!settled) {
+          settled = true;
+          reject(error);
+        }
+      };
+      socket.addEventListener("open", () => {
+        if (this.socket !== socket) {
+          return;
+        }
+        socket.send(JSON.stringify(this.connectRequest()));
+        this.setStatus("waiting_for_backend");
+      });
+      socket.addEventListener("message", (event) => {
+        if (this.socket !== socket) {
+          return;
+        }
+        void this.handleSocketMessage(event.data).then((accepted) => {
+          if (accepted && !settled) {
+            settled = true;
+            resolve();
+          }
+        }).catch(fail);
+      });
+      socket.addEventListener("error", () => fail(new Error("media WebSocket failed")));
+      socket.addEventListener("close", () => {
+        if (this.socket !== socket) {
+          return;
+        }
+        if (!settled) {
+          fail(new Error("media WebSocket closed before acceptance"));
+          return;
+        }
+        void this.releaseResources();
+        this.setStatus("disconnected", "Disconnected; reconnect starts a new session.");
+      });
+    });
+  }
+
+  connectRequest() {
+    return {
+      protocol_version: PROTOCOL_VERSION,
+      type: "media.connect",
+      input_audio_format: this.audioFormat(this.inputSampleRate),
+      output_audio_format: this.audioFormat(this.outputSampleRate),
+      capabilities: {
+        required: { "media.playback.break": true },
+        preferred: { "media.playback.progress.diagnostic": true },
+      },
+      transport_metadata: { client: "voicepatch-browser-example" },
+    };
+  }
+
+  audioFormat(sampleRate) {
+    return { sample_rate_hz: sampleRate, channels: 1, sample_format: PCM_FORMAT };
+  }
+
+  async handleSocketMessage(data) {
+    if (data instanceof ArrayBuffer) {
+      this.playbackNode?.port.postMessage({ type: "append", pcm: data }, [data]);
+      return false;
+    }
+    const message = JSON.parse(data);
+    if (message.type === "media.waiting") {
+      this.setStatus("waiting_for_backend");
+      return false;
+    }
+    if (message.type === "connection.rejected") {
+      throw new Error(message.error?.message ?? "media connection rejected");
+    }
+    if (message.type === "playback.break") {
+      this.playbackNode?.port.postMessage({ type: "clear" });
+      return false;
+    }
+    if (message.type !== "media.accepted") {
+      return false;
+    }
+    this.assertFormat(message.input_audio_format, this.inputSampleRate, "input");
+    this.assertFormat(message.output_audio_format, this.outputSampleRate, "output");
+    this.diagnostics.sessionId = message.session_id;
+    this.diagnostics.inputFormat = message.input_audio_format;
+    this.diagnostics.outputFormat = message.output_audio_format;
+    this.socket.send(JSON.stringify({ protocol_version: PROTOCOL_VERSION, type: "media.start" }));
+    this.setStatus("connected");
+    return true;
+  }
+
+  assertFormat(format, expectedSampleRate, direction) {
+    if (
+      format?.sample_rate_hz !== expectedSampleRate
+      || format?.channels !== 1
+      || format?.sample_format !== PCM_FORMAT
+    ) {
+      throw new Error(`server negotiated an unsupported ${direction} audio format`);
+    }
+  }
+
+  handleCaptureMessage(message) {
+    if (message.type === "pcm" && this.status === "connected" && this.socket?.readyState === 1) {
+      this.socket.send(message.pcm);
+    }
+  }
+
+  handlePlaybackMessage(message) {
+    if (message.type !== "stats") {
+      return;
+    }
+    this.diagnostics.bufferedSampleCount = message.bufferedSampleCount;
+    this.diagnostics.droppedSampleCount = message.droppedSampleCount;
+    this.diagnostics.underrunCount = message.underrunCount;
+    this.emitDiagnostics();
+    if (this.status === "connected" && this.socket?.readyState === 1) {
+      this.socket.send(JSON.stringify({
+        protocol_version: PROTOCOL_VERSION,
+        type: "playback.progress",
+        played_sample_count: message.playedSampleCount,
+        buffered_sample_count: message.bufferedSampleCount,
+        underrun_count: message.underrunCount,
+      }));
+    }
+  }
+
+  setStatus(status, detail = null) {
+    this.status = status;
+    this.diagnostics.connectionState = status;
+    this.onStatus({ state: status, detail });
+    this.emitDiagnostics();
+  }
+
+  emitDiagnostics() {
+    this.onDiagnostics({ ...this.diagnostics });
+  }
+
+  async releaseResources() {
+    this.socket = null;
+    this.captureNode?.port.close();
+    this.playbackNode?.port.close();
+    this.captureNode = null;
+    this.playbackNode = null;
+    for (const track of this.mediaStream?.getTracks() ?? []) {
+      track.stop();
+    }
+    this.mediaStream = null;
+    const audioContext = this.audioContext;
+    this.audioContext = null;
+    if (audioContext && audioContext.state !== "closed") {
+      await audioContext.close();
+    }
+  }
+}

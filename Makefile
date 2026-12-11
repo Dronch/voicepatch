@@ -1,4 +1,4 @@
-.PHONY: install format lint typecheck architecture schemas schemas-check test check pre-commit lock build package-check release-tag-check
+.PHONY: install format lint typecheck architecture schemas schemas-check test browser-test check pre-commit lock build package-check release-tag-check
 
 install:
 	uv sync --locked
@@ -27,7 +27,13 @@ schemas-check:
 test:
 	uv run pytest
 
-check: lint typecheck architecture schemas-check test
+browser-test:
+	node --check examples/browser/audio-worklets.mjs
+	node --check examples/browser/media-client.mjs
+	node --check examples/browser/main.mjs
+	node --test tests/browser/*.test.mjs
+
+check: lint typecheck architecture schemas-check test browser-test
 
 pre-commit:
 	uv run pre-commit run --all-files

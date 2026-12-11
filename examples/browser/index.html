@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>VoicePatch browser media client</title>
+    <link rel="stylesheet" href="./styles.css">
+  </head>
+  <body>
+    <main>
+      <h1>VoicePatch browser media client</h1>
+      <p>This reference client starts a new session after every disconnect.</p>
+      <label for="endpoint">Media WebSocket endpoint</label>
+      <input id="endpoint" value="ws://127.0.0.1:8080/v1/media">
+      <div class="actions">
+        <button id="connect" type="button">Connect new session</button>
+        <button id="disconnect" type="button" disabled>Disconnect</button>
+      </div>
+      <h2>Status</h2>
+      <output id="status">disconnected</output>
+      <h2>Diagnostics</h2>
+      <pre id="diagnostics">{}</pre>
+    </main>
+    <script type="module" src="./main.mjs"></script>
+  </body>
+</html>
