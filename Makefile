@@ -5,15 +5,15 @@ install:
 	uv run pre-commit install
 
 format:
-	uv run ruff check --fix src tests scripts
-	uv run ruff format src tests scripts
+	uv run ruff check --fix src tests scripts examples
+	uv run ruff format src tests scripts examples
 
 lint:
-	uv run ruff check src tests scripts
-	uv run ruff format --check src tests scripts
+	uv run ruff check src tests scripts examples
+	uv run ruff format --check src tests scripts examples
 
 typecheck:
-	uv run mypy src tests scripts
+	uv run mypy src tests scripts examples
 
 architecture:
 	uv run lint-imports --no-cache

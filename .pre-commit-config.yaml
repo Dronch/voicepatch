@@ -29,10 +29,10 @@ repos:
 
       - id: mypy
         name: mypy
-        entry: uv run --frozen mypy src tests scripts
+        entry: uv run --frozen mypy src tests scripts examples
         language: system
         pass_filenames: false
-        files: ^(src|tests|scripts)/.*\.py$|^pyproject\.toml$
+        files: ^(src|tests|scripts|examples)/.*\.py$|^pyproject\.toml$
 
       - id: import-linter
         name: import linter
