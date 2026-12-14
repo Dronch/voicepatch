@@ -18,3 +18,7 @@ uv run --extra server python examples/backends/external/external_echo.py \
 
 Set `VOICEPATCH_BACKEND_AUTHORIZATION` only when the selected standalone
 authenticator expects an Authorization header.
+
+`--forever` serves consecutive sessions. `--resume-smoke` deliberately
+reconnects once after assignment to exercise the same-process resume path used
+by the local Compose environment.

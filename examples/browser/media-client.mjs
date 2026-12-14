@@ -1,5 +1,6 @@
 const PROTOCOL_VERSION = 1;
 const PCM_FORMAT = "pcm_s16le";
+const DIAGNOSTIC_EVENT_CAPACITY = 100;
 
 export class VoicePatchMediaClient {
   constructor(options = {}) {
@@ -7,6 +8,7 @@ export class VoicePatchMediaClient {
     this.outputSampleRate = options.outputSampleRate ?? 24000;
     this.captureChunkMs = options.captureChunkMs ?? 20;
     this.playbackCapacityMs = options.playbackCapacityMs ?? 2000;
+    this.playbackPrebufferMs = options.playbackPrebufferMs ?? 60;
     this.workletModuleUrl = options.workletModuleUrl ?? new URL(
       "./audio-worklets.mjs",
       import.meta.url,
@@ -17,6 +19,7 @@ export class VoicePatchMediaClient {
       (context, name, nodeOptions) => new AudioWorkletNode(context, name, nodeOptions)
     );
     this.mediaDevices = options.mediaDevices ?? navigator.mediaDevices;
+    this.now = options.now ?? (() => performance.now());
     this.onStatus = options.onStatus ?? (() => {});
     this.onDiagnostics = options.onDiagnostics ?? (() => {});
     this.socket = null;
@@ -25,6 +28,9 @@ export class VoicePatchMediaClient {
     this.captureNode = null;
     this.playbackNode = null;
     this.status = "disconnected";
+    this.diagnosticStartedAtMs = this.now();
+    this.lastAudioFrameAtMs = null;
+    this.lastPlaybackSnapshot = null;
     this.diagnostics = {
       connectionState: this.status,
       sessionId: null,
@@ -33,6 +39,12 @@ export class VoicePatchMediaClient {
       bufferedSampleCount: 0,
       droppedSampleCount: 0,
       underrunCount: 0,
+      playbackBuffering: true,
+      receivedAudioFrameCount: 0,
+      receivedAudioBytes: 0,
+      lastAudioFrameGapMs: null,
+      maxAudioFrameGapMs: 0,
+      events: [],
     };
   }
 
@@ -40,6 +52,7 @@ export class VoicePatchMediaClient {
     if (this.status !== "disconnected") {
       throw new Error("media client is already active");
     }
+    this.resetDiagnostics();
     this.setStatus("preparing_audio");
     try {
       await this.prepareAudio();
@@ -98,6 +111,7 @@ export class VoicePatchMediaClient {
       processorOptions: {
         sourceSampleRate: this.outputSampleRate,
         capacityMs: this.playbackCapacityMs,
+        prebufferMs: this.playbackPrebufferMs,
       },
     });
     const microphone = this.audioContext.createMediaStreamSource(this.mediaStream);
@@ -177,6 +191,7 @@ export class VoicePatchMediaClient {
 
   async handleSocketMessage(data) {
     if (data instanceof ArrayBuffer) {
+      this.recordAudioFrame(data.byteLength);
       this.playbackNode?.port.postMessage({ type: "append", pcm: data }, [data]);
       return false;
     }
@@ -189,6 +204,7 @@ export class VoicePatchMediaClient {
       throw new Error(message.error?.message ?? "media connection rejected");
     }
     if (message.type === "playback.break") {
+      this.recordDiagnostic("playback.break", { sequence: message.sequence });
       this.playbackNode?.port.postMessage({ type: "clear" });
       return false;
     }
@@ -200,6 +216,11 @@ export class VoicePatchMediaClient {
     this.diagnostics.sessionId = message.session_id;
     this.diagnostics.inputFormat = message.input_audio_format;
     this.diagnostics.outputFormat = message.output_audio_format;
+    this.recordDiagnostic("media.accepted", {
+      sessionId: message.session_id,
+      inputSampleRateHz: message.input_audio_format.sample_rate_hz,
+      outputSampleRateHz: message.output_audio_format.sample_rate_hz,
+    });
     this.socket.send(JSON.stringify({ protocol_version: PROTOCOL_VERSION, type: "media.start" }));
     this.setStatus("connected");
     return true;
@@ -225,9 +246,29 @@ export class VoicePatchMediaClient {
     if (message.type !== "stats") {
       return;
     }
+    this.diagnostics.playbackBuffering = message.buffering;
     this.diagnostics.bufferedSampleCount = message.bufferedSampleCount;
     this.diagnostics.droppedSampleCount = message.droppedSampleCount;
     this.diagnostics.underrunCount = message.underrunCount;
+    const snapshot = [
+      message.buffering,
+      message.bufferedSampleCount,
+      message.droppedSampleCount,
+      message.underrunCount,
+      this.diagnostics.receivedAudioFrameCount,
+    ].join(":");
+    if (snapshot !== this.lastPlaybackSnapshot) {
+      this.lastPlaybackSnapshot = snapshot;
+      this.recordDiagnostic("playback.stats", {
+        buffering: message.buffering,
+        bufferedSampleCount: message.bufferedSampleCount,
+        droppedSampleCount: message.droppedSampleCount,
+        underrunCount: message.underrunCount,
+        receivedAudioFrameCount: this.diagnostics.receivedAudioFrameCount,
+        lastAudioFrameGapMs: this.diagnostics.lastAudioFrameGapMs,
+        maxAudioFrameGapMs: this.diagnostics.maxAudioFrameGapMs,
+      });
+    }
     this.emitDiagnostics();
     if (this.status === "connected" && this.socket?.readyState === 1) {
       this.socket.send(JSON.stringify({
@@ -243,12 +284,70 @@ export class VoicePatchMediaClient {
   setStatus(status, detail = null) {
     this.status = status;
     this.diagnostics.connectionState = status;
+    this.recordDiagnostic("connection.state", { state: status, detail });
     this.onStatus({ state: status, detail });
     this.emitDiagnostics();
   }
 
   emitDiagnostics() {
-    this.onDiagnostics({ ...this.diagnostics });
+    this.onDiagnostics({
+      ...this.diagnostics,
+      events: this.diagnostics.events.map((event) => ({ ...event })),
+    });
+  }
+
+  resetDiagnostics() {
+    this.diagnosticStartedAtMs = this.now();
+    this.lastAudioFrameAtMs = null;
+    this.lastPlaybackSnapshot = null;
+    this.diagnostics.sessionId = null;
+    this.diagnostics.inputFormat = null;
+    this.diagnostics.outputFormat = null;
+    this.diagnostics.bufferedSampleCount = 0;
+    this.diagnostics.droppedSampleCount = 0;
+    this.diagnostics.underrunCount = 0;
+    this.diagnostics.playbackBuffering = true;
+    this.diagnostics.receivedAudioFrameCount = 0;
+    this.diagnostics.receivedAudioBytes = 0;
+    this.diagnostics.lastAudioFrameGapMs = null;
+    this.diagnostics.maxAudioFrameGapMs = 0;
+    this.diagnostics.events = [];
+  }
+
+  recordAudioFrame(byteLength) {
+    const receivedAtMs = this.now();
+    const gapMs = this.lastAudioFrameAtMs === null
+      ? null
+      : receivedAtMs - this.lastAudioFrameAtMs;
+    this.lastAudioFrameAtMs = receivedAtMs;
+    this.diagnostics.receivedAudioFrameCount += 1;
+    this.diagnostics.receivedAudioBytes += byteLength;
+    this.diagnostics.lastAudioFrameGapMs = roundedMilliseconds(gapMs);
+    if (gapMs !== null) {
+      this.diagnostics.maxAudioFrameGapMs = Math.max(
+        this.diagnostics.maxAudioFrameGapMs,
+        roundedMilliseconds(gapMs),
+      );
+    }
+    if (gapMs === null) {
+      this.recordDiagnostic("audio.started", { byteLength });
+    } else if (gapMs > 100) {
+      this.recordDiagnostic("audio.resumed", {
+        gapMs: roundedMilliseconds(gapMs),
+        byteLength,
+      });
+    }
+  }
+
+  recordDiagnostic(type, fields = {}) {
+    this.diagnostics.events.push({
+      atMs: roundedMilliseconds(this.now() - this.diagnosticStartedAtMs),
+      type,
+      ...fields,
+    });
+    if (this.diagnostics.events.length > DIAGNOSTIC_EVENT_CAPACITY) {
+      this.diagnostics.events.shift();
+    }
   }
 
   async releaseResources() {
@@ -267,4 +366,8 @@ export class VoicePatchMediaClient {
       await audioContext.close();
     }
   }
+}
+
+function roundedMilliseconds(value) {
+  return value === null ? null : Math.round(value * 10) / 10;
 }

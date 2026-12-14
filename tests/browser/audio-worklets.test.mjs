@@ -65,6 +65,41 @@ test("playback bounds queued audio and clears it immediately", () => {
   assert.ok(stats.droppedSampleCount > 0);
 });
 
+test("playback re-buffers around stream jitter", () => {
+  const processor = new VoicePatchPlaybackProcessor({
+    processorOptions: { sourceSampleRate: 48000, capacityMs: 100, prebufferMs: 20 },
+  });
+  const pcm = new ArrayBuffer(480 * 2);
+  const view = new DataView(pcm);
+  for (let index = 0; index < 480; index += 1) {
+    view.setInt16(index * 2, 16384, true);
+  }
+  const output = () => new Float32Array(128);
+
+  processor.port.onmessage({ data: { type: "append", pcm: pcm.slice(0) } });
+  const buffering = output();
+  processor.process([], [[buffering]]);
+  processor.port.onmessage({ data: { type: "append", pcm: pcm.slice(0) } });
+  processor.port.onmessage({ data: { type: "append", pcm: pcm.slice(0) } });
+  const started = output();
+  processor.process([], [[started]]);
+  for (let index = 0; index < 11; index += 1) {
+    processor.process([], [[output()]]);
+  }
+  processor.port.onmessage({ data: { type: "append", pcm: pcm.slice(0) } });
+  const rebuffering = output();
+  processor.process([], [[rebuffering]]);
+  processor.port.onmessage({ data: { type: "append", pcm: pcm.slice(0) } });
+  const resumed = output();
+  processor.process([], [[resumed]]);
+
+  assert.ok(buffering.every((sample) => sample === 0));
+  assert.ok(started.some((sample) => sample > 0));
+  assert.equal(processor.underrunCount, 1);
+  assert.ok(rebuffering.every((sample) => sample === 0));
+  assert.ok(resumed.some((sample) => sample > 0));
+});
+
 test("ring overflow keeps the newest samples", () => {
   const ring = new FloatRingBuffer(3);
 

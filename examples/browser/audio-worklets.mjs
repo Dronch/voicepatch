@@ -147,12 +147,18 @@ export class VoicePatchPlaybackProcessor extends AudioWorkletProcessor {
     super();
     const sourceSampleRate = options.processorOptions.sourceSampleRate;
     const capacityMs = options.processorOptions.capacityMs;
+    const prebufferMs = options.processorOptions.prebufferMs ?? 60;
     this.sourceSampleRate = sourceSampleRate;
     this.resampler = new StreamingLinearResampler(sourceSampleRate, sampleRate);
-    this.ring = new FloatRingBuffer(Math.ceil((sampleRate * capacityMs) / 1000));
+    const capacitySamples = Math.ceil((sampleRate * capacityMs) / 1000);
+    this.ring = new FloatRingBuffer(capacitySamples);
+    this.prebufferSamples = Math.min(
+      capacitySamples,
+      Math.ceil((sampleRate * prebufferMs) / 1000),
+    );
+    this.buffering = true;
     this.playedSampleCount = 0;
     this.underrunCount = 0;
-    this.underrunning = false;
     this.samplesSinceStats = 0;
     this.port.onmessage = ({ data }) => this.handleMessage(data);
   }
@@ -160,12 +166,15 @@ export class VoicePatchPlaybackProcessor extends AudioWorkletProcessor {
   handleMessage(message) {
     if (message.type === "append") {
       this.ring.push(this.resampler.push(decodePcmS16Le(message.pcm)));
+      if (this.buffering && this.ring.length >= this.prebufferSamples) {
+        this.buffering = false;
+      }
       return;
     }
     if (message.type === "clear") {
       this.ring.clear();
       this.resampler.reset();
-      this.underrunning = false;
+      this.buffering = true;
       this.postStats();
     }
   }
@@ -173,6 +182,11 @@ export class VoicePatchPlaybackProcessor extends AudioWorkletProcessor {
   process(_inputs, outputs) {
     const output = outputs[0]?.[0];
     if (!output) {
+      return true;
+    }
+    if (this.buffering) {
+      output.fill(0);
+      this.recordProcessedSamples(output.length);
       return true;
     }
     let missing = false;
@@ -186,22 +200,27 @@ export class VoicePatchPlaybackProcessor extends AudioWorkletProcessor {
         this.playedSampleCount += 1;
       }
     }
-    if (missing && !this.underrunning) {
+    if (missing) {
       this.underrunCount += 1;
+      this.buffering = true;
     }
-    this.underrunning = missing;
-    this.samplesSinceStats += output.length;
+    this.recordProcessedSamples(output.length);
+    return true;
+  }
+
+  recordProcessedSamples(count) {
+    this.samplesSinceStats += count;
     if (this.samplesSinceStats >= sampleRate / 4) {
       this.samplesSinceStats = 0;
       this.postStats();
     }
-    return true;
   }
 
   postStats() {
     const toSourceSamples = (count) => Math.floor((count * this.sourceSampleRate) / sampleRate);
     this.port.postMessage({
       type: "stats",
+      buffering: this.buffering,
       playedSampleCount: toSourceSamples(this.playedSampleCount),
       bufferedSampleCount: toSourceSamples(this.ring.length),
       droppedSampleCount: toSourceSamples(this.ring.droppedSamples),

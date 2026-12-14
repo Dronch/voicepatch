@@ -20,6 +20,24 @@ Install the optional ASGI and WebSocket dependencies with:
 pip install "voicepatch[server]"
 ```
 
-`voicepatch.server` provides the `/v1/sessions` backend WebSocket composition
-boundary. The host supplies its session registry, authenticator, capability
-map, identifier source, and routing-scope selection policy.
+`voicepatch.server` provides `/v1/media` and `/v1/sessions` WebSocket boundaries,
+typed environment configuration, lifecycle supervision, and optional
+operational HTTP routes. The host supplies speech providers, persistence,
+authentication, telemetry, and routing policy.
+
+## Local vertical slice
+
+Run the secret-free protocol/runtime example with:
+
+```bash
+docker compose -f examples/local/compose.yaml up --build
+```
+
+Open `http://127.0.0.1:8000` and connect to the default media endpoint. The
+environment uses microphone PCM with energy-based VAD, configured STT text, a
+paced TTS tone, and the external backend example. It exercises playback,
+barge-in, backend resume, health checks, and graceful process lifecycle without
+model weights or cloud services.
+
+This is not a real speech-inference demo. Its anonymous endpoints are published
+on host loopback only and must not be exposed as a production deployment.

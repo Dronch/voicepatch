@@ -133,6 +133,7 @@ test("browser media smoke sends and plays PCM and clears playback on break", asy
   playback.port.onmessage({
     data: {
       type: "stats",
+      buffering: false,
       playedSampleCount: 6,
       bufferedSampleCount: 0,
       droppedSampleCount: 2,
@@ -153,6 +154,14 @@ test("browser media smoke sends and plays PCM and clears playback on break", asy
   assert.equal(playback.port.messages[0].type, "append");
   assert.equal(playback.port.messages[1].type, "clear");
   assert.equal(diagnostics.at(-1).droppedSampleCount, 2);
+  assert.equal(diagnostics.at(-1).receivedAudioFrameCount, 1);
+  assert.equal(diagnostics.at(-1).receivedAudioBytes, 12);
+  assert.equal(diagnostics.at(-1).playbackBuffering, false);
+  assert.equal(diagnostics.at(-1).events.at(-1).type, "playback.stats");
+  assert.equal(
+    diagnostics.at(-1).events.some((event) => event.type === "playback.break"),
+    true,
+  );
   assert.equal(diagnostics.at(-1).connectionState, "connected");
   assert.equal(diagnostics.at(-1).inputFormat.sample_rate_hz, 16000);
   assert.equal(diagnostics.at(-1).outputFormat.sample_rate_hz, 24000);

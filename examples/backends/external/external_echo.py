@@ -25,6 +25,7 @@ class EchoBackendClient:
         headers: Mapping[str, str] | None = None,
         reconnect_attempts: int = 3,
         reconnect_delay_seconds: float = 0.1,
+        resume_smoke: bool = False,
     ) -> None:
         if not endpoint.strip():
             raise ValueError("endpoint cannot be blank")
@@ -39,6 +40,8 @@ class EchoBackendClient:
         self._headers = dict(headers or {})
         self._reconnect_attempts = reconnect_attempts
         self._reconnect_delay_seconds = reconnect_delay_seconds
+        self._resume_smoke = resume_smoke
+        self._resume_smoke_exercised = False
         self.session_id: str | None = None
         self.resume_token: str | None = None
         self.next_backend_sequence = 1
@@ -162,6 +165,14 @@ class EchoBackendClient:
                 continue
             for outgoing in self.handle_envelope(message):
                 await websocket.send(json.dumps(outgoing))
+            if (
+                self._resume_smoke
+                and not self._resume_smoke_exercised
+                and message.get("payload", {}).get("type") == "session.started"
+            ):
+                self._resume_smoke_exercised = True
+                await websocket.close(1012, "resume smoke")
+                return False
             if self.finished:
                 return True
         return False
@@ -293,7 +304,41 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default="Hello from the external backend",
         help="Plain-text response generated for each committed utterance",
     )
+    parser.add_argument(
+        "--forever",
+        action="store_true",
+        help="Wait for another session after the current session closes",
+    )
+    parser.add_argument(
+        "--resume-smoke",
+        action="store_true",
+        help="Reconnect once after assignment to exercise backend resume",
+    )
     return parser.parse_args(argv)
+
+
+async def _run_clients(
+    endpoint: str,
+    response: str,
+    headers: Mapping[str, str] | None,
+    *,
+    forever: bool,
+    resume_smoke: bool,
+) -> None:
+    while True:
+        try:
+            await EchoBackendClient(
+                endpoint,
+                response,
+                headers=headers,
+                resume_smoke=resume_smoke,
+            ).run()
+        except (ConnectionClosed, OSError):
+            if not forever:
+                raise
+            await asyncio.sleep(0.5)
+        if not forever:
+            return
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -301,11 +346,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     authorization = os.environ.get("VOICEPATCH_BACKEND_AUTHORIZATION")
     headers = {"authorization": authorization} if authorization else None
     asyncio.run(
-        EchoBackendClient(
+        _run_clients(
             arguments.endpoint,
             arguments.response,
-            headers=headers,
-        ).run()
+            headers,
+            forever=arguments.forever,
+            resume_smoke=arguments.resume_smoke,
+        )
     )
 
 
