@@ -23,7 +23,12 @@ from .standalone import (
     StandaloneProcess,
     create_standalone_process,
 )
-from .supervisor import ProcessListener, SessionSupervisor, StandaloneSupervisor
+from .supervisor import (
+    ProcessInitializer,
+    ProcessListener,
+    SessionSupervisor,
+    StandaloneSupervisor,
+)
 from .uvicorn import UvicornListener
 
 __all__ = (
@@ -37,6 +42,7 @@ __all__ = (
     "MediaWebSocketEndpoint",
     "MetricsExporter",
     "OperationalHttpAdapter",
+    "ProcessInitializer",
     "ProcessLifecycle",
     "ProcessListener",
     "ProcessPhase",

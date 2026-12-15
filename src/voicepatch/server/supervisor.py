@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 import signal
 from collections.abc import Sequence
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from voicepatch.observability import NO_OP_TELEMETRY, SafeTelemetry
 from voicepatch.ports import Clock, MetricKind, MetricRecord, Telemetry
@@ -19,6 +19,11 @@ class ProcessListener(Protocol):
     async def stop_accepting(self) -> None: ...
 
     async def aclose(self) -> None: ...
+
+
+@runtime_checkable
+class ProcessInitializer(Protocol):
+    async def start(self) -> None: ...
 
 
 class SessionSupervisor(Protocol):
@@ -40,6 +45,8 @@ class StandaloneSupervisor:
         clock: Clock,
         shutdown_timeout_ms: int,
         telemetry: Telemetry = NO_OP_TELEMETRY,
+        *,
+        initializers: Sequence[ProcessInitializer] = (),
     ) -> None:
         if not listeners:
             raise ValueError("standalone supervisor requires at least one listener")
@@ -51,6 +58,7 @@ class StandaloneSupervisor:
         self._clock = clock
         self._shutdown_timeout_ns = shutdown_timeout_ms * 1_000_000
         self._telemetry = SafeTelemetry(telemetry)
+        self._initializers = tuple(initializers)
         self._shutdown_requested = asyncio.Event()
         self._run_called = False
 
@@ -73,6 +81,7 @@ class StandaloneSupervisor:
                     for index, listener in enumerate(self._listeners)
                 )
                 await asyncio.gather(*(listener.wait_started() for listener in self._listeners))
+                await asyncio.gather(*(initializer.start() for initializer in self._initializers))
                 self._lifecycle.mark_ready()
                 await self._shutdown_requested.wait()
                 self._lifecycle.mark_draining()
@@ -134,6 +143,7 @@ class StandaloneSupervisor:
 
 
 __all__ = (
+    "ProcessInitializer",
     "ProcessListener",
     "SessionSupervisor",
     "StandaloneSupervisor",

@@ -25,3 +25,12 @@ uv run python scripts/provider_artifacts.py verify path/to/manifest.json \
 
 Do not commit downloaded artifacts or place the cache inside a distribution or
 container build context.
+
+Run the opt-in Silero VAD silence and per-frame latency benchmark after fetching
+its pinned manifest:
+
+```console
+uv run python scripts/provider_artifacts.py fetch \
+  src/voicepatch/adapters/vad/silero-vad-v6.3.json --cache-dir /path/to/cache
+uv run python -m benchmarks.speech.silero_vad --cache-dir /path/to/cache
+```

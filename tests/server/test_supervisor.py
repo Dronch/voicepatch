@@ -55,6 +55,21 @@ class _Sessions:
         self._drained.set()
 
 
+class _Initializer:
+    def __init__(self, *, startup_error: Exception | None = None) -> None:
+        self._startup_error = startup_error
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.start_count = 0
+
+    async def start(self) -> None:
+        self.start_count += 1
+        self.started.set()
+        if self._startup_error is not None:
+            raise self._startup_error
+        await self.release.wait()
+
+
 async def _wait_for_phase(lifecycle: ProcessLifecycle, phase: ProcessPhase) -> None:
     for _ in range(100):
         if lifecycle.phase is phase:
@@ -86,6 +101,35 @@ async def test_supervisor_marks_unready_before_graceful_drain() -> None:
     assert sessions.close_count == 1
     assert listener.stop_accepting_count == 1
     assert listener.close_count == 1
+
+
+@pytest.mark.asyncio
+async def test_supervisor_stays_unready_while_initializers_warm_up() -> None:
+    lifecycle = ProcessLifecycle()
+    sessions = _Sessions()
+    listener = _Listener()
+    initializer = _Initializer()
+    supervisor = StandaloneSupervisor(
+        lifecycle,
+        sessions,
+        (listener,),
+        ManualClock(),
+        1_000,
+        initializers=(initializer,),
+    )
+    running = asyncio.create_task(supervisor.run())
+    await initializer.started.wait()
+
+    assert lifecycle.phase is ProcessPhase.STARTING
+    assert not lifecycle.is_ready
+    assert not lifecycle.startup_complete
+
+    initializer.release.set()
+    await _wait_for_phase(lifecycle, ProcessPhase.READY)
+    supervisor.request_shutdown()
+    await running
+
+    assert initializer.start_count == 1
 
 
 @pytest.mark.asyncio
@@ -140,5 +184,29 @@ async def test_supervisor_rolls_back_startup_failure() -> None:
         await supervisor.run()
 
     assert lifecycle.phase is ProcessPhase.FAILED
+    assert sessions.close_count == 1
+    assert listener.close_count == 1
+
+
+@pytest.mark.asyncio
+async def test_supervisor_stays_failed_when_initializer_fails() -> None:
+    lifecycle = ProcessLifecycle()
+    sessions = _Sessions()
+    listener = _Listener()
+    initializer = _Initializer(startup_error=RuntimeError("model load failed"))
+    supervisor = StandaloneSupervisor(
+        lifecycle,
+        sessions,
+        (listener,),
+        ManualClock(),
+        1_000,
+        initializers=(initializer,),
+    )
+
+    with pytest.raises(ExceptionGroup):
+        await supervisor.run()
+
+    assert lifecycle.phase is ProcessPhase.FAILED
+    assert not lifecycle.is_ready
     assert sessions.close_count == 1
     assert listener.close_count == 1

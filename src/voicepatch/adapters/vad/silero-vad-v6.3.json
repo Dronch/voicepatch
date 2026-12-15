@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "provider": "silero-vad",
+  "artifacts": [
+    {
+      "artifact_id": "silero-vad-v6.3-onnx",
+      "kind": "weights",
+      "source_url": "https://raw.githubusercontent.com/snakers4/silero-vad/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx",
+      "revision": "63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01",
+      "sha256": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
+      "size_bytes": 2204103,
+      "filename": "silero_vad.onnx",
+      "licenses": [
+        {
+          "spdx_expression": "MIT",
+          "source_url": "https://raw.githubusercontent.com/snakers4/silero-vad/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/LICENSE",
+          "redistribution": "allowed",
+          "commercial_use": "allowed",
+          "notice": "Silero VAD repository and model are licensed under MIT."
+        }
+      ]
+    }
+  ]
+}

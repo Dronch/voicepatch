@@ -25,7 +25,7 @@ from .config import StandaloneConfig
 from .lifecycle import ProcessLifecycle
 from .media import MediaWebSocketCredentials, MediaWebSocketEndpoint
 from .operations import MetricsExporter, OperationalHttpAdapter
-from .supervisor import StandaloneSupervisor
+from .supervisor import ProcessInitializer, StandaloneSupervisor
 from .uvicorn import UvicornListener
 
 
@@ -125,6 +125,15 @@ def create_standalone_process(
         dependencies.clock,
         config.process_shutdown_timeout_ms,
         dependencies.telemetry,
+        initializers=tuple(
+            provider
+            for provider in (
+                dependencies.vad_provider,
+                dependencies.stt_provider,
+                dependencies.tts_provider,
+            )
+            if isinstance(provider, ProcessInitializer)
+        ),
     )
     return StandaloneProcess(app, lifecycle, registry, supervisor)
 
