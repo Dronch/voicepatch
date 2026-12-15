@@ -41,6 +41,10 @@ stt-sherpa = [
     "numpy>=1.26,<3",
     "sherpa-onnx>=2.0.4,<3",
 ]
+tts-sherpa = [
+    "numpy>=1.26,<3",
+    "sherpa-onnx>=2.0.4,<3",
+]
 local-audio = []
 otel = [
     "opentelemetry-api>=1.46.1,<2",

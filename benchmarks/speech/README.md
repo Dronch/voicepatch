@@ -75,3 +75,18 @@ The acceptance command exercises a short utterance, a normal utterance, an epoch
 restart, stable revisions and finalization, per-frame processing, and cancellation
 through the public `SherpaSTTProvider` boundary. It exits unsuccessfully when a
 gate is missed.
+
+Run the opt-in Kokoro TTS acceptance benchmark after fetching its pinned
+Apache-2.0 model, voice, token, and lexicon artifacts:
+
+```console
+uv run python scripts/provider_artifacts.py fetch \
+  src/voicepatch/adapters/tts/kokoro-82m-v1.0.json --cache-dir /path/to/cache
+uv run --extra tts-sherpa python -m benchmarks.speech.kokoro_tts \
+  --cache-dir /path/to/cache --enforce-gates
+```
+
+The benchmark uses the public `KokoroTTSProvider` boundary and reports startup,
+first audio, RTF, bounded 20-ms frame delivery, stable timestamps, and
+cancellation. The lexicon-only sherpa-onnx 2.x frontend skips out-of-vocabulary
+words; this reference adapter does not claim general English G2P coverage.

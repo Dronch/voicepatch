@@ -1535,6 +1535,10 @@ stt-sherpa = [
     { name = "numpy" },
     { name = "sherpa-onnx" },
 ]
+tts-sherpa = [
+    { name = "numpy" },
+    { name = "sherpa-onnx" },
+]
 vad-silero = [
     { name = "numpy" },
     { name = "onnxruntime" },
@@ -1562,17 +1566,19 @@ dev = [
 requires-dist = [
     { name = "numpy", marker = "extra == 'local-speech'", specifier = ">=1.26,<3" },
     { name = "numpy", marker = "extra == 'stt-sherpa'", specifier = ">=1.26,<3" },
+    { name = "numpy", marker = "extra == 'tts-sherpa'", specifier = ">=1.26,<3" },
     { name = "numpy", marker = "extra == 'vad-silero'", specifier = ">=1.26,<3" },
     { name = "onnxruntime", marker = "extra == 'vad-silero'", specifier = ">=1.23,<2" },
     { name = "opentelemetry-api", marker = "extra == 'otel'", specifier = ">=1.46.1,<2" },
     { name = "pydantic", specifier = ">=2.12,<3" },
     { name = "samplerate", marker = "extra == 'local-speech'", specifier = ">=0.2.4,<0.3" },
     { name = "sherpa-onnx", marker = "extra == 'stt-sherpa'", specifier = ">=2.0.4,<3" },
+    { name = "sherpa-onnx", marker = "extra == 'tts-sherpa'", specifier = ">=2.0.4,<3" },
     { name = "starlette", marker = "extra == 'server'", specifier = ">=1.10,<2" },
     { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.56,<1" },
     { name = "websockets", marker = "extra == 'server'", specifier = ">=17.4,<18" },
 ]
-provides-extras = ["server", "grpc", "postgres", "vad-silero", "stt-sherpa", "local-audio", "otel", "local-speech"]
+provides-extras = ["server", "grpc", "postgres", "vad-silero", "stt-sherpa", "tts-sherpa", "local-audio", "otel", "local-speech"]
 
 [package.metadata.requires-dev]
 dev = [

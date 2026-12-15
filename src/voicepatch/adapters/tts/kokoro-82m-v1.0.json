@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "provider": "sherpa-kokoro-82m-v1.0",
+  "artifacts": [
+    {
+      "artifact_id": "model",
+      "kind": "weights",
+      "source_url": "https://huggingface.co/nvidia/kokoro-82M-onnx-opt/resolve/4715915bc1a4af683ceb826a2d365d59ec666d13/kokoro-82m-v1.0.onnx",
+      "revision": "4715915bc1a4af683ceb826a2d365d59ec666d13",
+      "sha256": "89abd5cc24130a0e3b9047a6c08ab4cde5bf5f83c92aacc02cffc0084fc3ebfa",
+      "size_bytes": 202472719,
+      "filename": "model.onnx",
+      "licenses": [{"spdx_expression": "Apache-2.0", "source_url": "https://huggingface.co/nvidia/kokoro-82M-onnx-opt/tree/4715915bc1a4af683ceb826a2d365d59ec666d13", "redistribution": "allowed", "commercial_use": "allowed", "notice": "Optimized ONNX export derived from hexgrad/Kokoro-82M."}]
+    },
+    {
+      "artifact_id": "voices",
+      "kind": "voice",
+      "source_url": "https://huggingface.co/nvidia/kokoro-82M-onnx-opt/resolve/4715915bc1a4af683ceb826a2d365d59ec666d13/voices.bin",
+      "revision": "4715915bc1a4af683ceb826a2d365d59ec666d13",
+      "sha256": "8a77c0d397026208d22211f37670b5b3b11e03f190756b25a1d24041fced82a9",
+      "size_bytes": 27678720,
+      "filename": "voices.bin",
+      "licenses": [{"spdx_expression": "Apache-2.0", "source_url": "https://huggingface.co/nvidia/kokoro-82M-onnx-opt/tree/4715915bc1a4af683ceb826a2d365d59ec666d13", "redistribution": "allowed", "commercial_use": "allowed", "notice": "Kokoro v1.0 voice embeddings."}]
+    },
+    {
+      "artifact_id": "voice-map",
+      "kind": "voice",
+      "source_url": "https://huggingface.co/nvidia/kokoro-82M-onnx-opt/resolve/4715915bc1a4af683ceb826a2d365d59ec666d13/voices.txt",
+      "revision": "4715915bc1a4af683ceb826a2d365d59ec666d13",
+      "sha256": "bd021209e28c52b0a46d2cc430721183957d11c87f4b4d19e7b8c323b35c4938",
+      "size_bytes": 638,
+      "filename": "voices.txt",
+      "licenses": [{"spdx_expression": "Apache-2.0", "source_url": "https://huggingface.co/nvidia/kokoro-82M-onnx-opt/tree/4715915bc1a4af683ceb826a2d365d59ec666d13", "redistribution": "allowed", "commercial_use": "allowed", "notice": "Kokoro v1.0 speaker ID mapping."}]
+    },
+    {
+      "artifact_id": "tokens",
+      "kind": "runtime",
+      "source_url": "https://huggingface.co/nvidia/kokoro-82M-onnx-opt/resolve/4715915bc1a4af683ceb826a2d365d59ec666d13/tokens.txt",
+      "revision": "4715915bc1a4af683ceb826a2d365d59ec666d13",
+      "sha256": "6ebb6bb288f20f3ae8d004d3c2ca27697da27c037d75e81a60e2a6a663f95425",
+      "size_bytes": 687,
+      "filename": "tokens.txt",
+      "licenses": [{"spdx_expression": "Apache-2.0", "source_url": "https://huggingface.co/nvidia/kokoro-82M-onnx-opt/tree/4715915bc1a4af683ceb826a2d365d59ec666d13", "redistribution": "allowed", "commercial_use": "allowed", "notice": "Kokoro token inventory."}]
+    },
+    {
+      "artifact_id": "lexicon",
+      "kind": "lexicon",
+      "source_url": "https://huggingface.co/nvidia/kokoro-82M-onnx-opt/resolve/4715915bc1a4af683ceb826a2d365d59ec666d13/lexicon-us-en.txt",
+      "revision": "4715915bc1a4af683ceb826a2d365d59ec666d13",
+      "sha256": "7daaab53a181be9885b853a8582bf1838186317e5dadacbcef9c426d6fa0da14",
+      "size_bytes": 5956885,
+      "filename": "lexicon-us-en.txt",
+      "licenses": [{"spdx_expression": "Apache-2.0", "source_url": "https://huggingface.co/nvidia/kokoro-82M-onnx-opt/tree/4715915bc1a4af683ceb826a2d365d59ec666d13", "redistribution": "allowed", "commercial_use": "allowed", "notice": "GPL-free sherpa-onnx 2.x English lexicon frontend."}]
+    }
+  ]
+}
