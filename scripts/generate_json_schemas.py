@@ -5,6 +5,7 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
+from voicepatch.artifacts import ProviderArtifactManifest
 from voicepatch.contracts import (
     BackendClientEnvelope,
     BackendCommand,
@@ -26,30 +27,31 @@ from voicepatch.contracts import (
 )
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-SCHEMA_DIRECTORY = REPOSITORY_ROOT / "schemas" / "json" / "v1"
+SCHEMA_DIRECTORY = REPOSITORY_ROOT / "schemas" / "json"
 SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
 WIRE_ENVELOPE_SCHEMAS = {
-    "backend/client-envelope.schema.json",
-    "backend/server-envelope.schema.json",
+    "v1/backend/client-envelope.schema.json",
+    "v1/backend/server-envelope.schema.json",
 }
 SCHEMA_TYPES: dict[str, Any] = {
-    "backend-command.schema.json": BackendCommand,
-    "backend-event.schema.json": BackendEvent,
-    "backend/client-envelope.schema.json": BackendClientEnvelope,
-    "backend/handshake-request.schema.json": BackendHandshakeRequest,
-    "backend/handshake-response.schema.json": BackendHandshakeResponse,
-    "backend/server-envelope.schema.json": BackendServerEnvelope,
-    "capability-request.schema.json": CapabilityRequest,
-    "command-result.schema.json": CommandResult,
-    "error-info.schema.json": ErrorInfo,
-    "media/handshake-request.schema.json": MediaHandshakeRequest,
-    "media/handshake-response.schema.json": MediaHandshakeResponse,
-    "media/client-control.schema.json": MediaClientControl,
-    "media/server-control.schema.json": MediaServerControl,
-    "negotiated-capabilities.schema.json": NegotiatedCapabilities,
-    "session-context.schema.json": SessionContext,
-    "session-principal.schema.json": SessionPrincipal,
-    "speech-segment.schema.json": SpeechSegment,
+    "provider-artifacts/v1/manifest.schema.json": ProviderArtifactManifest,
+    "v1/backend-command.schema.json": BackendCommand,
+    "v1/backend-event.schema.json": BackendEvent,
+    "v1/backend/client-envelope.schema.json": BackendClientEnvelope,
+    "v1/backend/handshake-request.schema.json": BackendHandshakeRequest,
+    "v1/backend/handshake-response.schema.json": BackendHandshakeResponse,
+    "v1/backend/server-envelope.schema.json": BackendServerEnvelope,
+    "v1/capability-request.schema.json": CapabilityRequest,
+    "v1/command-result.schema.json": CommandResult,
+    "v1/error-info.schema.json": ErrorInfo,
+    "v1/media/handshake-request.schema.json": MediaHandshakeRequest,
+    "v1/media/handshake-response.schema.json": MediaHandshakeResponse,
+    "v1/media/client-control.schema.json": MediaClientControl,
+    "v1/media/server-control.schema.json": MediaServerControl,
+    "v1/negotiated-capabilities.schema.json": NegotiatedCapabilities,
+    "v1/session-context.schema.json": SessionContext,
+    "v1/session-principal.schema.json": SessionPrincipal,
+    "v1/speech-segment.schema.json": SpeechSegment,
 }
 
 

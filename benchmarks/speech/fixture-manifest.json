@@ -1,0 +1,23 @@
+{
+  "artifacts": [
+    {
+      "artifact_id": "synthetic-fixture",
+      "filename": "synthetic-fixture.dat",
+      "kind": "weights",
+      "licenses": [
+        {
+          "commercial_use": "allowed",
+          "redistribution": "allowed",
+          "source_url": "https://spdx.org/licenses/CC0-1.0.html",
+          "spdx_expression": "CC0-1.0"
+        }
+      ],
+      "revision": "sha256:3e794f9eac2fe0ea09acc8a3a32ce1234ec792be4ff9c47785d726f0ea035228",
+      "sha256": "3e794f9eac2fe0ea09acc8a3a32ce1234ec792be4ff9c47785d726f0ea035228",
+      "size_bytes": 29,
+      "source_url": "https://example.invalid/voicepatch/synthetic-fixture.dat"
+    }
+  ],
+  "provider": "harness-smoke",
+  "schema_version": 1
+}

@@ -29,6 +29,7 @@ class ExpectedMetadata:
 class DistributionContents:
     metadata: bytes
     license: bytes
+    members: tuple[str, ...]
 
 
 def main() -> int:
@@ -120,6 +121,7 @@ def _read_wheel(path: Path) -> DistributionContents:
         return DistributionContents(
             metadata=archive.read(metadata_name),
             license=archive.read(license_name),
+            members=tuple(names),
         )
 
 
@@ -135,6 +137,7 @@ def _read_sdist(path: Path) -> DistributionContents:
         return DistributionContents(
             metadata=metadata_file.read(),
             license=license_file.read(),
+            members=tuple(files),
         )
 
 
@@ -154,6 +157,22 @@ def _validate_distribution(
     failures = _validate_metadata(path, metadata, expected)
     if contents.license != LICENSE_PATH.read_bytes():
         failures.append(f"{path}: packaged LICENSE differs from repository LICENSE")
+    forbidden_model_suffixes = (
+        ".ckpt",
+        ".gguf",
+        ".onnx",
+        ".pt",
+        ".pth",
+        ".safetensors",
+        ".tflite",
+    )
+    packaged_models = sorted(
+        member
+        for member in contents.members
+        if member.casefold().endswith(forbidden_model_suffixes)
+    )
+    if packaged_models:
+        failures.append(f"{path}: packaged model artifacts: {', '.join(packaged_models)}")
     return failures
 
 

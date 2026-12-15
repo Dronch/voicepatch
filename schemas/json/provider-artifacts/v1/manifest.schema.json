@@ -1,0 +1,159 @@
+{
+  "$defs": {
+    "ArtifactDescriptor": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact_id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$",
+          "title": "Artifact Id",
+          "type": "string"
+        },
+        "filename": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$",
+          "title": "Filename",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ArtifactKind"
+        },
+        "licenses": {
+          "items": {
+            "$ref": "#/$defs/ArtifactLicense"
+          },
+          "minItems": 1,
+          "title": "Licenses",
+          "type": "array"
+        },
+        "revision": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Revision",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "size_bytes": {
+          "exclusiveMinimum": 0,
+          "title": "Size Bytes",
+          "type": "integer"
+        },
+        "source_url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Source Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "kind",
+        "source_url",
+        "revision",
+        "sha256",
+        "size_bytes",
+        "filename",
+        "licenses"
+      ],
+      "title": "ArtifactDescriptor",
+      "type": "object"
+    },
+    "ArtifactKind": {
+      "enum": [
+        "runtime",
+        "weights",
+        "voice",
+        "lexicon",
+        "g2p"
+      ],
+      "title": "ArtifactKind",
+      "type": "string"
+    },
+    "ArtifactLicense": {
+      "additionalProperties": false,
+      "properties": {
+        "commercial_use": {
+          "$ref": "#/$defs/PermissionStatus"
+        },
+        "notice": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notice"
+        },
+        "redistribution": {
+          "$ref": "#/$defs/PermissionStatus"
+        },
+        "source_url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Source Url",
+          "type": "string"
+        },
+        "spdx_expression": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Spdx Expression",
+          "type": "string"
+        }
+      },
+      "required": [
+        "spdx_expression",
+        "source_url",
+        "redistribution",
+        "commercial_use"
+      ],
+      "title": "ArtifactLicense",
+      "type": "object"
+    },
+    "PermissionStatus": {
+      "enum": [
+        "allowed",
+        "prohibited",
+        "unknown"
+      ],
+      "title": "PermissionStatus",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "artifacts": {
+      "items": {
+        "$ref": "#/$defs/ArtifactDescriptor"
+      },
+      "minItems": 1,
+      "title": "Artifacts",
+      "type": "array"
+    },
+    "provider": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$",
+      "title": "Provider",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "provider",
+    "artifacts"
+  ],
+  "title": "ProviderArtifactManifest",
+  "type": "object"
+}

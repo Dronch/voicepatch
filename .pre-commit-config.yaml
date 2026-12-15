@@ -29,10 +29,10 @@ repos:
 
       - id: mypy
         name: mypy
-        entry: uv run --frozen mypy src tests scripts examples
+        entry: uv run --frozen mypy src tests scripts examples benchmarks
         language: system
         pass_filenames: false
-        files: ^(src|tests|scripts|examples)/.*\.py$|^pyproject\.toml$
+        files: ^(src|tests|scripts|examples|benchmarks)/.*\.py$|^pyproject\.toml$
 
       - id: import-linter
         name: import linter
@@ -46,7 +46,7 @@ repos:
         entry: uv run --frozen python scripts/generate_json_schemas.py --check
         language: system
         pass_filenames: false
-        files: ^src/voicepatch/contracts/.*\.py$|^scripts/generate_json_schemas\.py$|^schemas/json/v1/
+        files: ^src/voicepatch/(artifacts|contracts)/.*\.py$|^scripts/generate_json_schemas\.py$|^schemas/json/
 
       - id: browser-check
         name: browser client

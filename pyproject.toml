@@ -57,7 +57,7 @@ dev = [
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-src = ["src", "tests", "scripts", "examples"]
+src = ["src", "tests", "scripts", "examples", "benchmarks"]
 
 [tool.ruff.lint]
 select = [
@@ -106,6 +106,7 @@ type = "forbidden"
 source_modules = ["voicepatch.contracts"]
 forbidden_modules = [
     "voicepatch.adapters",
+    "voicepatch.artifacts",
     "voicepatch.audio",
     "voicepatch.observability",
     "voicepatch.playback",
@@ -123,6 +124,7 @@ type = "forbidden"
 source_modules = ["voicepatch.ports"]
 forbidden_modules = [
     "voicepatch.adapters",
+    "voicepatch.artifacts",
     "voicepatch.audio",
     "voicepatch.observability",
     "voicepatch.playback",
@@ -144,6 +146,7 @@ source_modules = [
 ]
 forbidden_modules = [
     "voicepatch.adapters",
+    "voicepatch.artifacts",
     "voicepatch.server",
     "voicepatch.testing",
 ]
@@ -156,6 +159,23 @@ source_modules = ["voicepatch.adapters"]
 forbidden_modules = [
     "voicepatch.audio",
     "voicepatch.playback",
+    "voicepatch.runtime",
+    "voicepatch.server",
+    "voicepatch.testing",
+    "voicepatch.turntaking",
+]
+
+[[tool.importlinter.contracts]]
+id = "artifacts-isolated"
+name = "Artifact infrastructure does not depend on runtime or adapters"
+type = "forbidden"
+source_modules = ["voicepatch.artifacts"]
+forbidden_modules = [
+    "voicepatch.adapters",
+    "voicepatch.audio",
+    "voicepatch.observability",
+    "voicepatch.playback",
+    "voicepatch.ports",
     "voicepatch.runtime",
     "voicepatch.server",
     "voicepatch.testing",

@@ -1,19 +1,19 @@
-.PHONY: install format lint typecheck architecture schemas schemas-check test browser-test check pre-commit lock build package-check container-check release-tag-check
+.PHONY: install format lint typecheck architecture schemas schemas-check test browser-test benchmark-smoke check pre-commit lock build package-check container-check release-tag-check
 
 install:
 	uv sync --locked
 	uv run pre-commit install
 
 format:
-	uv run ruff check --fix src tests scripts examples
-	uv run ruff format src tests scripts examples
+	uv run ruff check --fix src tests scripts examples benchmarks
+	uv run ruff format src tests scripts examples benchmarks
 
 lint:
-	uv run ruff check src tests scripts examples
-	uv run ruff format --check src tests scripts examples
+	uv run ruff check src tests scripts examples benchmarks
+	uv run ruff format --check src tests scripts examples benchmarks
 
 typecheck:
-	uv run mypy src tests scripts examples
+	uv run mypy src tests scripts examples benchmarks
 
 architecture:
 	uv run lint-imports --no-cache
@@ -32,6 +32,9 @@ browser-test:
 	node --check examples/browser/media-client.mjs
 	node --check examples/browser/main.mjs
 	node --test tests/browser/*.test.mjs
+
+benchmark-smoke:
+	uv run python -m benchmarks.speech.smoke
 
 check: lint typecheck architecture schemas-check test browser-test
 

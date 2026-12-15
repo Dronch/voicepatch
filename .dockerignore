@@ -11,3 +11,10 @@ spec
 tests
 **/__pycache__
 *.pyc
+*.ckpt
+*.gguf
+*.onnx
+*.pt
+*.pth
+*.safetensors
+*.tflite
