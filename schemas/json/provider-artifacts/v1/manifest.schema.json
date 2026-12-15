@@ -67,7 +67,8 @@
         "weights",
         "voice",
         "lexicon",
-        "g2p"
+        "g2p",
+        "fixture"
       ],
       "title": "ArtifactKind",
       "type": "string"

@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "provider": "faster-whisper-tiny.en",
+  "artifacts": [
+    {
+      "artifact_id": "config",
+      "kind": "runtime",
+      "source_url": "https://huggingface.co/Systran/faster-whisper-tiny.en/resolve/0d3d19a32d3338f10357c0889762bd8d64bbdeba/config.json",
+      "revision": "0d3d19a32d3338f10357c0889762bd8d64bbdeba",
+      "sha256": "14b1b421a90349bc551b881461426b561a874049cb9e4c4864f2ca384f6a7cc5",
+      "size_bytes": 2317,
+      "filename": "config.json",
+      "licenses": [{"spdx_expression": "MIT", "source_url": "https://huggingface.co/Systran/faster-whisper-tiny.en/tree/0d3d19a32d3338f10357c0889762bd8d64bbdeba", "redistribution": "allowed", "commercial_use": "allowed", "notice": "CTranslate2 conversion of OpenAI Whisper tiny.en."}]
+    },
+    {
+      "artifact_id": "model",
+      "kind": "weights",
+      "source_url": "https://huggingface.co/Systran/faster-whisper-tiny.en/resolve/0d3d19a32d3338f10357c0889762bd8d64bbdeba/model.bin",
+      "revision": "0d3d19a32d3338f10357c0889762bd8d64bbdeba",
+      "sha256": "1a5afae06a4db91c975c9a9d78be5cc110ee4ea022ad57d55492e4550e936b2a",
+      "size_bytes": 75537502,
+      "filename": "model.bin",
+      "licenses": [{"spdx_expression": "MIT", "source_url": "https://huggingface.co/Systran/faster-whisper-tiny.en/tree/0d3d19a32d3338f10357c0889762bd8d64bbdeba", "redistribution": "allowed", "commercial_use": "allowed", "notice": "CTranslate2 conversion of OpenAI Whisper tiny.en."}]
+    },
+    {
+      "artifact_id": "tokenizer",
+      "kind": "runtime",
+      "source_url": "https://huggingface.co/Systran/faster-whisper-tiny.en/resolve/0d3d19a32d3338f10357c0889762bd8d64bbdeba/tokenizer.json",
+      "revision": "0d3d19a32d3338f10357c0889762bd8d64bbdeba",
+      "sha256": "929c5252409436dce1b38a75d1abbcb5e132d170d8e324e4e04ed915fa2d22df",
+      "size_bytes": 2128466,
+      "filename": "tokenizer.json",
+      "licenses": [{"spdx_expression": "MIT", "source_url": "https://huggingface.co/Systran/faster-whisper-tiny.en/tree/0d3d19a32d3338f10357c0889762bd8d64bbdeba", "redistribution": "allowed", "commercial_use": "allowed", "notice": "CTranslate2 conversion of OpenAI Whisper tiny.en."}]
+    },
+    {
+      "artifact_id": "vocabulary",
+      "kind": "runtime",
+      "source_url": "https://huggingface.co/Systran/faster-whisper-tiny.en/resolve/0d3d19a32d3338f10357c0889762bd8d64bbdeba/vocabulary.txt",
+      "revision": "0d3d19a32d3338f10357c0889762bd8d64bbdeba",
+      "sha256": "ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf",
+      "size_bytes": 422309,
+      "filename": "vocabulary.txt",
+      "licenses": [{"spdx_expression": "MIT", "source_url": "https://huggingface.co/Systran/faster-whisper-tiny.en/tree/0d3d19a32d3338f10357c0889762bd8d64bbdeba", "redistribution": "allowed", "commercial_use": "allowed", "notice": "CTranslate2 conversion of OpenAI Whisper tiny.en."}]
+    }
+  ]
+}

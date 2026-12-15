@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "provider": "librispeech-test-clean",
+  "artifacts": [
+    {
+      "artifact_id": "1089-134686-0001",
+      "kind": "fixture",
+      "source_url": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/test_wavs/0.wav",
+      "revision": "672fbf1b30579d6585301139bb363f42a0ad4a24",
+      "sha256": "6bc58a4efdf20daac252b6b1502632601a71efe0308f6757dc1eda34891a7e4f",
+      "size_bytes": 212044,
+      "filename": "1089-134686-0001.wav",
+      "licenses": [
+        {
+          "spdx_expression": "CC-BY-4.0",
+          "source_url": "https://www.openslr.org/12",
+          "redistribution": "allowed",
+          "commercial_use": "allowed",
+          "notice": "LibriSpeech test-clean excerpt distributed by OpenSLR; corpus by Vassil Panayotov, Guoguo Chen, Daniel Povey, and Sanjeev Khudanpur."
+        }
+      ]
+    }
+  ]
+}

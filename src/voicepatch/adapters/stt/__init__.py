@@ -1,0 +1,3 @@
+from .sherpa import SHERPA_STREAMING_ZIPFORMER_EN_MANIFEST_PATH, SherpaSTTProvider
+
+__all__ = ("SHERPA_STREAMING_ZIPFORMER_EN_MANIFEST_PATH", "SherpaSTTProvider")

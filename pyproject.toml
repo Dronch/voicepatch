@@ -37,6 +37,10 @@ vad-silero = [
     "numpy>=1.26,<3",
     "onnxruntime>=1.23,<2",
 ]
+stt-sherpa = [
+    "numpy>=1.26,<3",
+    "sherpa-onnx>=2.0.4,<3",
+]
 local-audio = []
 otel = [
     "opentelemetry-api>=1.46.1,<2",

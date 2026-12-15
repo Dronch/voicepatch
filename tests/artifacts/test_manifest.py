@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from voicepatch.artifacts import ProviderArtifactManifest, load_artifact_manifest
+from voicepatch.artifacts import ArtifactKind, ProviderArtifactManifest, load_artifact_manifest
 
 FIXTURE_DIRECTORY = Path(__file__).parents[2] / "benchmarks" / "speech"
 
@@ -39,3 +39,22 @@ def test_manifest_rejects_missing_license_inventory() -> None:
 
     with pytest.raises(ValidationError, match="licenses"):
         ProviderArtifactManifest.model_validate(manifest)
+
+
+def test_stt_comparison_manifests_pin_reviewed_revisions() -> None:
+    manifest_directory = FIXTURE_DIRECTORY / "manifests"
+
+    tiny = load_artifact_manifest(manifest_directory / "faster-whisper-tiny.en.json")
+    small = load_artifact_manifest(manifest_directory / "faster-whisper-small.en.json")
+    fixture = load_artifact_manifest(manifest_directory / "librispeech-1089-134686-0001.json")
+
+    assert {artifact.revision for artifact in tiny.artifacts} == {
+        "0d3d19a32d3338f10357c0889762bd8d64bbdeba"
+    }
+    assert {artifact.revision for artifact in small.artifacts} == {
+        "d1d751a5f8271d482d14ca55d9e2deeebbae577f"
+    }
+    assert fixture.artifacts[0].kind is ArtifactKind.FIXTURE
+    assert fixture.artifacts[0].sha256 == (
+        "6bc58a4efdf20daac252b6b1502632601a71efe0308f6757dc1eda34891a7e4f"
+    )

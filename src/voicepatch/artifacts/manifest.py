@@ -15,6 +15,7 @@ class ArtifactKind(StrEnum):
     VOICE = "voice"
     LEXICON = "lexicon"
     G2P = "g2p"
+    FIXTURE = "fixture"
 
 
 class PermissionStatus(StrEnum):

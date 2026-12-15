@@ -34,3 +34,44 @@ uv run python scripts/provider_artifacts.py fetch \
   src/voicepatch/adapters/vad/silero-vad-v6.3.json --cache-dir /path/to/cache
 uv run python -m benchmarks.speech.silero_vad --cache-dir /path/to/cache
 ```
+
+Run the opt-in STT comparison on the same uncompressed 16-kHz mono PCM WAVE
+fixture. The sherpa candidate is native streaming; both Whisper candidates are
+offline quality and throughput baselines and do not produce partial results.
+
+```console
+uv run python scripts/provider_artifacts.py fetch \
+  src/voicepatch/adapters/stt/sherpa-streaming-zipformer-en-2023-06-26-int8.json \
+  --cache-dir /path/to/cache
+uv run --with 'sherpa-onnx==2.0.4' python -m benchmarks.speech.stt_compare \
+  --candidate sherpa --cache-dir /path/to/cache --audio /path/to/fixture.wav \
+  --reference 'EXPECTED TRANSCRIPT'
+
+uv run python scripts/provider_artifacts.py fetch \
+  benchmarks/speech/manifests/faster-whisper-tiny.en.json \
+  --cache-dir /path/to/cache
+uv run --with 'faster-whisper==1.2.1' python -m benchmarks.speech.stt_compare \
+  --candidate whisper-tiny --cache-dir /path/to/cache --audio /path/to/fixture.wav \
+  --reference 'EXPECTED TRANSCRIPT'
+```
+
+Use `whisper-small` with its adjacent manifest for the heavier offline baseline.
+The harness reports when the first non-empty streaming partial becomes available,
+endpoint finalization, WER, RTF, initialization time, peak RSS, and the exact
+artifact manifest and package versions. It never downloads model files itself.
+
+Run the public sherpa adapter acceptance scenarios after explicitly fetching the
+pinned CC-BY-4.0 LibriSpeech fixture:
+
+```console
+uv run python scripts/provider_artifacts.py fetch \
+  benchmarks/speech/manifests/librispeech-1089-134686-0001.json \
+  --cache-dir /path/to/cache
+uv run --with 'sherpa-onnx==2.0.4' python -m benchmarks.speech.sherpa_adapter \
+  --cache-dir /path/to/cache --enforce-gates
+```
+
+The acceptance command exercises a short utterance, a normal utterance, an epoch
+restart, stable revisions and finalization, per-frame processing, and cancellation
+through the public `SherpaSTTProvider` boundary. It exits unsuccessfully when a
+gate is missed.
