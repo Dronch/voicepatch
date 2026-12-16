@@ -3,7 +3,8 @@ import os
 import time
 from uuid import UUID, uuid4
 
-from speech import create_speech_providers
+from examples.local.speech import create_speech_providers
+
 from voicepatch.adapters.auth import RoutingScopeAuthorizer
 from voicepatch.contracts import (
     BackendAuthentication,

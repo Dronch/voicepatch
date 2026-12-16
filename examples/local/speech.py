@@ -4,14 +4,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from providers import EnergyVADProvider, ScriptedSTTProvider, ToneTTSProvider
+from examples.local.providers import EnergyVADProvider, ScriptedSTTProvider, ToneTTSProvider
 
-from voicepatch.adapters.stt import (
-    SHERPA_STREAMING_ZIPFORMER_EN_MANIFEST_PATH,
-    SherpaSTTProvider,
-)
-from voicepatch.adapters.tts import KOKORO_82M_V1_MANIFEST_PATH, KokoroTTSProvider
-from voicepatch.adapters.vad import SILERO_VAD_V6_3_MANIFEST_PATH, SileroVADProvider
 from voicepatch.artifacts import ArtifactStore, load_artifact_manifest
 from voicepatch.ports import STTProvider, TTSProvider, VADProvider
 
@@ -46,6 +40,19 @@ def _fake_providers(environ: Mapping[str, str]) -> SpeechProviders:
 
 
 def _real_providers(environ: Mapping[str, str]) -> SpeechProviders:
+    from voicepatch.adapters.stt import (  # noqa: PLC0415
+        SHERPA_STREAMING_ZIPFORMER_EN_MANIFEST_PATH,
+        SherpaSTTProvider,
+    )
+    from voicepatch.adapters.tts import (  # noqa: PLC0415
+        KOKORO_82M_V1_MANIFEST_PATH,
+        KokoroTTSProvider,
+    )
+    from voicepatch.adapters.vad import (  # noqa: PLC0415
+        SILERO_VAD_V6_3_MANIFEST_PATH,
+        SileroVADProvider,
+    )
+
     try:
         cache_directory = Path(environ["VOICEPATCH_ARTIFACT_CACHE"])
     except KeyError as error:

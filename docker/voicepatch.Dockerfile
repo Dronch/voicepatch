@@ -28,7 +28,7 @@ USER voicepatch
 
 EXPOSE 8080
 
-CMD ["python", "examples/local/server.py"]
+CMD ["python", "-m", "examples.local.server"]
 
 FROM fake-dependencies AS runtime
 
@@ -39,4 +39,4 @@ USER voicepatch
 
 EXPOSE 8080
 
-CMD ["python", "examples/local/server.py"]
+CMD ["python", "-m", "examples.local.server"]

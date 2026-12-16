@@ -10,6 +10,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from examples.backends.embedded.embedded_echo import EchoBackendProvider
+
 from voicepatch import (
     SessionRuntime,
     SessionRuntimeConfig,
@@ -28,33 +30,20 @@ from voicepatch.contracts import (
     AudioFrame,
     CapabilityMap,
     ConnectionId,
-    ContentFormat,
     ConversationId,
-    GenerationFinishCommand,
-    GenerationId,
     GenerationOutcome,
     GenerationOutcomeEvent,
-    GenerationSegmentCommand,
-    GenerationStartCommand,
-    MessageId,
     NegotiatedCapabilities,
     PlaybackOutcome,
     PlaybackOutcomeEvent,
     SampleFormat,
-    SegmentId,
     SessionContext,
     SessionId,
-    SpeechSegment,
-    TurnId,
     UserUtteranceCommittedEvent,
 )
 from voicepatch.testing import (
-    AsyncGate,
-    AsyncOperationScenario,
-    AsyncStreamScenario,
-    FakeBackendProvider,
     InMemoryLedgerStore,
-    NoOpEventJournal,
+    RecordingEventJournal,
     TelemetryRecorder,
 )
 
@@ -102,10 +91,10 @@ class _PacedMediaTransport:
         self,
         input_frames: tuple[AudioFrame, ...],
         *,
-        wait_for_first_output: bool = False,
+        barge_in_frames: tuple[AudioFrame, ...] = (),
     ) -> None:
         self._input_frames = input_frames
-        self._wait_for_first_output = wait_for_first_output
+        self._barge_in_frames = barge_in_frames
         self._first_output = asyncio.Event()
         self._playback_broken = asyncio.Event()
         self._closed = False
@@ -123,7 +112,7 @@ class _PacedMediaTransport:
     async def send_audio(self, frame: AudioFrame) -> None:
         if self._closed:
             raise RuntimeError("media transport is closed")
-        now_ns = time.perf_counter_ns()
+        now_ns = time.monotonic_ns()
         if self.first_output_at_ns is None:
             self.first_output_at_ns = now_ns
             self._first_output.set()
@@ -148,12 +137,16 @@ class _PacedMediaTransport:
         await self._playback_broken.wait()
 
     async def _incoming_audio(self) -> AsyncIterator[AudioFrame]:
-        if self._wait_for_first_output:
-            await self._first_output.wait()
         for frame in self._input_frames:
             if self._closed:
                 return
             yield frame
+        if self._barge_in_frames:
+            await self._first_output.wait()
+            for frame in self._barge_in_frames:
+                if self._closed:
+                    return
+                yield frame
 
 
 async def _run(cache_directory: Path) -> dict[str, object]:
@@ -208,51 +201,40 @@ async def _normal_flow(
     fixture_pcm: bytes,
 ) -> NormalFlowResult:
     context = _context()
-    command_gate = AsyncGate()
-    backend = FakeBackendProvider(
-        AsyncStreamScenario(
-            _commands(context),
-            start=AsyncOperationScenario(gate=command_gate),
-        )
-    )
+    backend = EchoBackendProvider()
+    journal = RecordingEventJournal()
     transport = _PacedMediaTransport(_frames(fixture_pcm, trailing_silence_ms=800))
-    runtime = _runtime(context, transport, backend, vad, stt, tts, TelemetryRecorder())
+    runtime = _runtime(
+        context,
+        transport,
+        backend,
+        vad,
+        stt,
+        tts,
+        journal,
+        TelemetryRecorder(),
+    )
     running = asyncio.create_task(runtime.run())
     await runtime.wait_started()
     await _wait_until(
-        lambda: (
-            bool(backend.sessions)
-            and any(
-                isinstance(event, UserUtteranceCommittedEvent)
-                for event in backend.sessions[0].sent_events
-            )
-        )
+        lambda: any(isinstance(event, UserUtteranceCommittedEvent) for event in journal.records)
     )
     committed = next(
-        event
-        for event in backend.sessions[0].sent_events
-        if isinstance(event, UserUtteranceCommittedEvent)
+        event for event in journal.records if isinstance(event, UserUtteranceCommittedEvent)
     )
-    committed_at_ns = time.perf_counter_ns()
-    command_gate.release()
     await transport.wait_for_first_output()
     await _wait_until(
-        lambda: any(
-            isinstance(event, GenerationOutcomeEvent) for event in backend.sessions[0].sent_events
-        )
+        lambda: any(isinstance(event, GenerationOutcomeEvent) for event in journal.records)
     )
-    outcome = next(
-        event
-        for event in backend.sessions[0].sent_events
-        if isinstance(event, GenerationOutcomeEvent)
-    )
+    outcome = next(event for event in journal.records if isinstance(event, GenerationOutcomeEvent))
     await runtime.request_shutdown()
     await running
     if transport.first_output_at_ns is None:
         raise RuntimeError("normal flow produced no audio")
     return NormalFlowResult(
         transcript=committed.text,
-        commit_to_first_audio_ms=(transport.first_output_at_ns - committed_at_ns) / 1_000_000,
+        commit_to_first_audio_ms=(transport.first_output_at_ns - committed.occurred_at_ns)
+        / 1_000_000,
         sent_frame_count=len(transport.sent_audio),
         generation_outcome=outcome.outcome.value,
     )
@@ -265,31 +247,40 @@ async def _barge_in(
     fixture_pcm: bytes,
 ) -> BargeInResult:
     context = _context()
-    backend = FakeBackendProvider(AsyncStreamScenario(_commands(context)))
+    backend = EchoBackendProvider()
+    journal = RecordingEventJournal()
     speech = fixture_pcm[8_000 * 2 : 24_000 * 2]
+    initial_frames = _frames(fixture_pcm, trailing_silence_ms=800)
     transport = _PacedMediaTransport(
-        _frames(speech, trailing_silence_ms=800),
-        wait_for_first_output=True,
+        initial_frames,
+        barge_in_frames=_frames(
+            speech,
+            trailing_silence_ms=800,
+            start_sequence=len(initial_frames),
+        ),
     )
     telemetry = TelemetryRecorder()
-    runtime = _runtime(context, transport, backend, vad, stt, tts, telemetry)
+    runtime = _runtime(context, transport, backend, vad, stt, tts, journal, telemetry)
     running = asyncio.create_task(runtime.run())
     await runtime.wait_started()
     await transport.wait_for_playback_break()
     await _wait_until(
         lambda: any(
-            isinstance(event, GenerationOutcomeEvent) for event in backend.sessions[0].sent_events
+            isinstance(event, GenerationOutcomeEvent)
+            and event.outcome is GenerationOutcome.CANCELLED
+            for event in journal.records
         )
     )
     playback = next(
         event
-        for event in backend.sessions[0].sent_events
-        if isinstance(event, PlaybackOutcomeEvent)
+        for event in journal.records
+        if isinstance(event, PlaybackOutcomeEvent) and event.outcome is PlaybackOutcome.INTERRUPTED
     )
     generation = next(
         event
-        for event in backend.sessions[0].sent_events
+        for event in journal.records
         if isinstance(event, GenerationOutcomeEvent)
+        and event.outcome is GenerationOutcome.CANCELLED
     )
     await runtime.request_shutdown()
     await running
@@ -310,10 +301,11 @@ async def _barge_in(
 def _runtime(
     context: SessionContext,
     transport: _PacedMediaTransport,
-    backend: FakeBackendProvider,
+    backend: EchoBackendProvider,
     vad: SileroVADProvider,
     stt: SherpaSTTProvider,
     tts: KokoroTTSProvider,
+    journal: RecordingEventJournal,
     telemetry: TelemetryRecorder,
 ) -> SessionRuntime:
     return SessionRuntime(
@@ -327,7 +319,7 @@ def _runtime(
             stt_provider=stt,
             tts_provider=tts,
             ledger_store=InMemoryLedgerStore(),
-            event_journal=NoOpEventJournal(),
+            event_journal=journal,
             clock=_Clock(),
             identifiers=_Identifiers(),
             telemetry=telemetry,
@@ -357,46 +349,19 @@ def _config() -> SessionRuntimeConfig:
     )
 
 
-def _commands(
-    context: SessionContext,
-) -> tuple[GenerationStartCommand, GenerationSegmentCommand, GenerationFinishCommand]:
-    generation_id = GenerationId(uuid4())
-    turn_id = TurnId(uuid4())
-    return (
-        GenerationStartCommand(
-            message_id=MessageId(uuid4()),
-            session_id=context.session_id,
-            turn_id=turn_id,
-            generation_id=generation_id,
-        ),
-        GenerationSegmentCommand(
-            message_id=MessageId(uuid4()),
-            session_id=context.session_id,
-            turn_id=turn_id,
-            generation_id=generation_id,
-            segment=SpeechSegment(
-                segment_id=SegmentId(uuid4()),
-                index=0,
-                content="Hello from the speech gateway.",
-                format=ContentFormat.PLAIN_TEXT,
-                language="en",
-                voice_id="af_heart",
-            ),
-        ),
-        GenerationFinishCommand(
-            message_id=MessageId(uuid4()),
-            session_id=context.session_id,
-            turn_id=turn_id,
-            generation_id=generation_id,
-        ),
-    )
-
-
-def _frames(pcm: bytes, *, trailing_silence_ms: int) -> tuple[AudioFrame, ...]:
+def _frames(
+    pcm: bytes,
+    *,
+    trailing_silence_ms: int,
+    start_sequence: int = 0,
+) -> tuple[AudioFrame, ...]:
     data = pcm + b"\x00\x00" * (SAMPLE_RATE_HZ * trailing_silence_ms // 1_000)
     frame_bytes = FRAME_SAMPLE_COUNT * 2
     frames = []
-    for sequence, offset in enumerate(range(0, len(data), frame_bytes)):
+    for sequence, offset in enumerate(
+        range(0, len(data), frame_bytes),
+        start=start_sequence,
+    ):
         frame_data = data[offset : offset + frame_bytes]
         if len(frame_data) < frame_bytes:
             frame_data += bytes(frame_bytes - len(frame_data))

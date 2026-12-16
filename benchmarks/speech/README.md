@@ -101,6 +101,6 @@ uv run --extra vad-silero --extra stt-sherpa --extra tts-sherpa \
 ```
 
 The slice runs the public session runtime with real Silero VAD, sherpa-onnx STT,
-and Kokoro TTS around a deterministic fake backend and paced media transport. It
+Kokoro TTS, the embedded echo backend example, and paced media transport. It
 checks normal response latency and confirmed-speech interruption without using a
 cloud service.

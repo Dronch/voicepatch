@@ -96,8 +96,9 @@ class EchoBackendSession:
                 segment=SpeechSegment(
                     segment_id=SegmentId(uuid4()),
                     index=0,
-                    content=f"You said: {event.text}",
+                    content=event.text,
                     format=ContentFormat.PLAIN_TEXT,
+                    language=event.language,
                 ),
             ),
             GenerationFinishCommand(
