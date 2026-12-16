@@ -96,6 +96,7 @@ def create_standalone_process(
         lambda request: config.runtime_config(),
         dependencies.identifiers,
         config=config.media_websocket_config(),
+        clock=dependencies.clock,
         telemetry=dependencies.telemetry,
     )
     operational = (

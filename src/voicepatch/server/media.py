@@ -41,12 +41,14 @@ from voicepatch.contracts import (
 from voicepatch.observability import NO_OP_TELEMETRY, SafeTelemetry
 from voicepatch.ports import (
     AuthenticationRejected,
+    Clock,
     IdentifierSource,
     MetricKind,
     MetricRecord,
     SessionAuthenticator,
     Telemetry,
 )
+from voicepatch.runtime.timing import SystemClock
 
 MEDIA_HANDSHAKE_ADAPTER = TypeAdapter[MediaConnectRequest](MediaConnectRequest)
 MEDIA_CONTROL_ADAPTER = TypeAdapter[MediaClientControl](cast(Any, MediaClientControl))
@@ -129,12 +131,14 @@ class _WebSocketMediaTransport:
         input_format: AudioFormat,
         output_format: AudioFormat,
         config: MediaWebSocketConfig,
+        clock: Clock,
         telemetry: Telemetry = NO_OP_TELEMETRY,
     ) -> None:
         self._websocket = websocket
         self._input_format = input_format
         self._output_format = output_format
         self._config = config
+        self._clock = clock
         self._telemetry = SafeTelemetry(telemetry)
         self._incoming: asyncio.Queue[_InputItem] = asyncio.Queue(config.inbound_audio_capacity + 1)
         self._outgoing: asyncio.Queue[_OutboundAudio] = asyncio.Queue(
@@ -146,6 +150,7 @@ class _WebSocketMediaTransport:
         self._disconnected = asyncio.Event()
         self._reader_task: asyncio.Task[None] | None = None
         self._writer_task: asyncio.Task[None] | None = None
+        self._active_output: _OutboundAudio | None = None
         self._closed = False
         self._started = False
         self._incoming_claimed = False
@@ -153,6 +158,10 @@ class _WebSocketMediaTransport:
         self._input_sample_count = 0
         self._playback_epoch = 0
         self._break_sequence = 1
+        self._pacing_epoch = -1
+        self._pacing_deadline_ns = 0
+        self._pacing_last_sequence: int | None = None
+        self._pacing_sleep: asyncio.Task[None] | None = None
         self._termination_reason = "open"
         self._failure_code: ErrorCode | None = None
 
@@ -224,6 +233,11 @@ class _WebSocketMediaTransport:
         await self._accepted.wait()
         self._ensure_open()
         self._playback_epoch += 1
+        active = self._active_output
+        if active is not None and not active.sent.done():
+            active.sent.set_result(None)
+        if self._pacing_sleep is not None and not self._pacing_sleep.done():
+            self._pacing_sleep.cancel()
         while True:
             try:
                 item = self._outgoing.get_nowait()
@@ -416,10 +430,15 @@ class _WebSocketMediaTransport:
         try:
             while True:
                 item = await self._outgoing.get()
+                self._active_output = item
                 self._record_queue_depth("outbound", self._outgoing.qsize())
                 if item.sent.done() or item.epoch != self._playback_epoch:
                     if not item.sent.done():
                         item.sent.set_result(None)
+                    self._active_output = None
+                    continue
+                if not await self._pace(item):
+                    self._active_output = None
                     continue
                 async with self._send_lock:
                     self._ensure_open()
@@ -427,6 +446,7 @@ class _WebSocketMediaTransport:
                         await self._websocket.send_bytes(item.frame.data)
                 if not item.sent.done():
                     item.sent.set_result(None)
+                self._active_output = None
         except asyncio.CancelledError:
             if item is not None and not item.sent.done():
                 item.sent.set_exception(MediaWebSocketDisconnected("media connection closed"))
@@ -435,6 +455,44 @@ class _WebSocketMediaTransport:
             if item is not None and not item.sent.done():
                 item.sent.set_exception(MediaWebSocketDisconnected("media send failed"))
             await self._terminate("disconnected", ErrorCode.UNAVAILABLE, None)
+
+    async def _pace(self, item: _OutboundAudio) -> bool:
+        frame = item.frame
+        if (
+            item.epoch != self._pacing_epoch
+            or frame.discontinuity
+            or (
+                self._pacing_last_sequence is not None
+                and frame.sequence <= self._pacing_last_sequence
+            )
+        ):
+            self._pacing_epoch = item.epoch
+            self._pacing_deadline_ns = self._clock.monotonic_ns()
+        sleep = asyncio.create_task(self._clock.sleep_until_ns(self._pacing_deadline_ns))
+        self._pacing_sleep = sleep
+        try:
+            await sleep
+        except asyncio.CancelledError:
+            if item.epoch != self._playback_epoch:
+                return False
+            raise
+        finally:
+            if self._pacing_sleep is sleep:
+                self._pacing_sleep = None
+        if item.epoch != self._playback_epoch:
+            return False
+        lag_ms = max(0, self._clock.monotonic_ns() - self._pacing_deadline_ns) / 1_000_000
+        self._telemetry.record_metric(
+            MetricRecord(
+                "voicepatch_media_pacing_lag_ms",
+                MetricKind.HISTOGRAM,
+                lag_ms,
+                unit="ms",
+            )
+        )
+        self._pacing_deadline_ns += frame.sample_count * 1_000_000_000 // frame.sample_rate_hz
+        self._pacing_last_sequence = frame.sequence
+        return True
 
     async def _fail(self, code: ErrorCode, close_code: int, reason: str) -> None:
         await self._terminate("failed", code, close_code, reason)
@@ -523,6 +581,7 @@ class MediaWebSocketEndpoint:
         identifiers: IdentifierSource,
         *,
         config: MediaWebSocketConfig | None = None,
+        clock: Clock | None = None,
         telemetry: Telemetry = NO_OP_TELEMETRY,
     ) -> None:
         self._admission = admission
@@ -530,6 +589,7 @@ class MediaWebSocketEndpoint:
         self._runtime_config_factory = runtime_config_factory
         self._identifiers = identifiers
         self._config = config or MediaWebSocketConfig()
+        self._clock = clock or SystemClock()
         self._telemetry = telemetry
 
     async def handle(self, websocket: WebSocket) -> None:
@@ -578,6 +638,7 @@ class MediaWebSocketEndpoint:
             input_format,
             output_format,
             self._config,
+            self._clock,
             self._telemetry,
         )
         await websocket.send_json(

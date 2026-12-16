@@ -20,7 +20,7 @@ class EchoBackendClient:
     def __init__(
         self,
         endpoint: str,
-        response_text: str = "Hello from the external backend",
+        response_text: str | None = None,
         *,
         headers: Mapping[str, str] | None = None,
         reconnect_attempts: int = 3,
@@ -29,7 +29,7 @@ class EchoBackendClient:
     ) -> None:
         if not endpoint.strip():
             raise ValueError("endpoint cannot be blank")
-        if not response_text.strip():
+        if response_text is not None and not response_text.strip():
             raise ValueError("response_text cannot be blank")
         if reconnect_attempts < 0:
             raise ValueError("reconnect_attempts cannot be negative")
@@ -194,6 +194,11 @@ class EchoBackendClient:
     def _generation_commands(self, cause: JsonObject) -> tuple[JsonObject, ...]:
         if self.session_id is None:
             raise BackendProtocolError("cannot generate before assignment")
+        cause_payload = _object(cause.get("payload"), "committed utterance payload")
+        response_text = self._response_text or _string(
+            cause_payload.get("text"),
+            "committed utterance text",
+        )
         turn_id = str(uuid4())
         generation_id = str(uuid4())
         command_payloads: tuple[JsonObject, ...] = (
@@ -212,7 +217,7 @@ class EchoBackendClient:
                 "segment": {
                     "segment_id": str(uuid4()),
                     "index": 0,
-                    "content": self._response_text,
+                    "content": response_text,
                     "format": "plain_text",
                     "purpose": "response",
                     "language": None,
@@ -301,8 +306,7 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("endpoint", help="Backend WebSocket endpoint")
     parser.add_argument(
         "--response",
-        default="Hello from the external backend",
-        help="Plain-text response generated for each committed utterance",
+        help="Override the default echo of each committed utterance",
     )
     parser.add_argument(
         "--forever",
@@ -319,7 +323,7 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 async def _run_clients(
     endpoint: str,
-    response: str,
+    response: str | None,
     headers: Mapping[str, str] | None,
     *,
     forever: bool,

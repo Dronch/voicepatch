@@ -1,0 +1,16 @@
+services:
+  voicepatch:
+    image: voicepatch-real-speech:local
+    build:
+      target: real-speech
+    environment:
+      VOICEPATCH_SPEECH_PROFILE: real
+      VOICEPATCH_ARTIFACT_CACHE: /models
+      VOICEPATCH_REAL_VAD_THREADS: "1"
+      VOICEPATCH_REAL_STT_THREADS: "1"
+      VOICEPATCH_REAL_TTS_THREADS: "4"
+    volumes:
+      - type: bind
+        source: ${VOICEPATCH_ARTIFACT_CACHE:?set VOICEPATCH_ARTIFACT_CACHE to the host model cache}
+        target: /models
+        read_only: true

@@ -53,6 +53,7 @@ package-check:
 
 container-check:
 	docker compose -f examples/local/compose.yaml config --quiet
+	VOICEPATCH_ARTIFACT_CACHE=/tmp docker compose -f examples/local/compose.yaml -f examples/local/compose.real.yaml config --quiet
 	docker compose -f examples/local/compose.yaml build
 
 release-tag-check:

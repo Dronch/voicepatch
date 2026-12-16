@@ -3,8 +3,7 @@ import os
 import time
 from uuid import UUID, uuid4
 
-from providers import EnergyVADProvider, ScriptedSTTProvider, ToneTTSProvider
-
+from speech import create_speech_providers
 from voicepatch.adapters.auth import RoutingScopeAuthorizer
 from voicepatch.contracts import (
     BackendAuthentication,
@@ -61,27 +60,16 @@ class ComposeBackendAuthenticator:
         )
 
 
-def _positive_int(name: str, default: int) -> int:
-    value = int(os.environ.get(name, default))
-    if value <= 0:
-        raise ValueError(f"{name} must be positive")
-    return value
-
-
 async def run() -> None:
     config = StandaloneConfig.from_env()
     routing_scope = config.routing_scope
-    amplitude_threshold = _positive_int("VOICEPATCH_LOCAL_VAD_AMPLITUDE", 350)
+    speech = create_speech_providers(os.environ)
     process = create_standalone_process(
         config,
         StandaloneDependencies(
-            vad_provider=EnergyVADProvider(amplitude_threshold),
-            stt_provider=ScriptedSTTProvider(
-                os.environ.get("VOICEPATCH_LOCAL_TRANSCRIPT", "Hello from local speech"),
-                amplitude_threshold,
-                _positive_int("VOICEPATCH_LOCAL_STT_SILENCE_MS", 300),
-            ),
-            tts_provider=ToneTTSProvider(_positive_int("VOICEPATCH_LOCAL_TONE_DURATION_MS", 1_800)),
+            vad_provider=speech.vad,
+            stt_provider=speech.stt,
+            tts_provider=speech.tts,
             ledger_store=InMemoryLedgerStore(),
             event_journal=NoOpEventJournal(),
             clock=LocalClock(),

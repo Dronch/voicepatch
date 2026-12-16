@@ -41,3 +41,17 @@ model weights or cloud services.
 
 This is not a real speech-inference demo. Its anonymous endpoints are published
 on host loopback only and must not be exposed as a production deployment.
+
+An opt-in real speech overlay is also available. It keeps model downloads
+explicit and mounts the artifact cache read-only:
+
+```bash
+VOICEPATCH_ARTIFACT_CACHE=/path/to/cache docker compose \
+  -f examples/local/compose.yaml \
+  -f examples/local/compose.real.yaml \
+  up --build
+```
+
+The overlay selects Silero VAD, sherpa-onnx streaming STT, and Kokoro TTS while
+retaining the same browser transport and external backend example. The local
+example README contains the explicit artifact fetch commands.

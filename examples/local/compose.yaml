@@ -8,6 +8,7 @@ services:
       VOICEPATCH_LISTENER_PORT: "8080"
       VOICEPATCH_PROCESS_SHUTDOWN_TIMEOUT_MS: "10000"
       VOICEPATCH_ROUTING_SCOPE: local
+      VOICEPATCH_SPEECH_PROFILE: fake
       VOICEPATCH_PENDING_MEDIA_CAPACITY: "16"
       VOICEPATCH_PENDING_BACKEND_CAPACITY: "16"
       VOICEPATCH_ACTIVE_SESSION_CAPACITY: "16"
@@ -56,7 +57,7 @@ services:
         - -c
         - >-
           import urllib.request;
-          urllib.request.urlopen('http://127.0.0.1:8080/startupz', timeout=2)
+          urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=2)
       interval: 2s
       timeout: 3s
       retries: 15

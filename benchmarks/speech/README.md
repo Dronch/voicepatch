@@ -90,3 +90,17 @@ The benchmark uses the public `KokoroTTSProvider` boundary and reports startup,
 first audio, RTF, bounded 20-ms frame delivery, stable timestamps, and
 cancellation. The lexicon-only sherpa-onnx 2.x frontend skips out-of-vocabulary
 words; this reference adapter does not claim general English G2P coverage.
+
+Run the opt-in real-provider vertical slice after fetching the pinned VAD, STT,
+TTS, and LibriSpeech fixture manifests into the same cache:
+
+```console
+uv run --extra vad-silero --extra stt-sherpa --extra tts-sherpa \
+  python -m benchmarks.speech.real_vertical_slice \
+  --cache-dir /path/to/cache --enforce-gates
+```
+
+The slice runs the public session runtime with real Silero VAD, sherpa-onnx STT,
+and Kokoro TTS around a deterministic fake backend and paced media transport. It
+checks normal response latency and confirmed-speech interruption without using a
+cloud service.

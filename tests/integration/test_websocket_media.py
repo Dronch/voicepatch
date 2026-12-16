@@ -35,7 +35,7 @@ from voicepatch.server import (
     MediaWebSocketEndpoint,
     create_websocket_app,
 )
-from voicepatch.testing import TelemetryRecorder
+from voicepatch.testing import ManualClock, TelemetryRecorder
 
 SCOPE = RoutingScopeId("tenant-1")
 INPUT_FORMAT = AudioFormat(sample_rate_hz=16_000)
@@ -197,15 +197,25 @@ async def _connect_media(websocket: ClientConnection) -> None:
     assert accepted["type"] == "media.accepted"
 
 
+async def _wait_for_clock_waiter(clock: ManualClock) -> None:
+    for _ in range(20):
+        if clock.pending_waiter_count:
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("media writer did not wait for its pacing deadline")
+
+
 @pytest.mark.asyncio
 async def test_media_websocket_streams_pcm_and_breaks_playback() -> None:
     admission = _MediaAdmissionService()
     telemetry = TelemetryRecorder()
+    clock = ManualClock()
     endpoint = MediaWebSocketEndpoint(
         admission,
         _SessionAuthenticator(),
         _runtime_config,
         RandomIdentifierSource(),
+        clock=clock,
         telemetry=telemetry,
     )
 
@@ -228,13 +238,39 @@ async def test_media_websocket_streams_pcm_and_breaks_playback() -> None:
             timestamp_ns=0,
             sequence=0,
         )
+        next_outbound = AudioFrame(
+            data=b"\x03\x00" * 240,
+            sample_rate_hz=OUTPUT_FORMAT.sample_rate_hz,
+            channels=1,
+            sample_format=SampleFormat.PCM_S16LE,
+            timestamp_ns=10_000_000,
+            sequence=1,
+        )
+        cancelled_outbound = AudioFrame(
+            data=b"\x04\x00" * 240,
+            sample_rate_hz=OUTPUT_FORMAT.sample_rate_hz,
+            channels=1,
+            sample_format=SampleFormat.PCM_S16LE,
+            timestamp_ns=20_000_000,
+            sequence=2,
+        )
 
         send_task = asyncio.create_task(transport.send_audio(outbound))
         sent = await websocket.recv()
         await send_task
+        next_send_task = asyncio.create_task(transport.send_audio(next_outbound))
+        await _wait_for_clock_waiter(clock)
+        assert not next_send_task.done()
+        clock.advance_ns(10_000_000)
+        next_sent = await websocket.recv()
+        await next_send_task
+        cancelled_send_task = asyncio.create_task(transport.send_audio(cancelled_outbound))
+        await _wait_for_clock_waiter(clock)
         break_task = asyncio.create_task(transport.break_playback())
         playback_break = await _receive_json(websocket)
         await break_task
+        await cancelled_send_task
+        await asyncio.sleep(0)
         await websocket.send(
             json.dumps(
                 {
@@ -254,13 +290,16 @@ async def test_media_websocket_streams_pcm_and_breaks_playback() -> None:
         assert second.sequence == 1
         assert second.timestamp_ns == 10_000_000
         assert sent == outbound.data
+        assert next_sent == next_outbound.data
         assert playback_break == {
             "protocol_version": 1,
             "type": "playback.break",
             "sequence": 1,
         }
+        assert clock.pending_waiter_count == 0
         assert admission.runtime.shutdowns == [(SessionOutcome.COMPLETED, None)]
         assert any(metric.name == "voicepatch_media_played_samples" for metric in telemetry.metrics)
+        assert any(metric.name == "voicepatch_media_pacing_lag_ms" for metric in telemetry.metrics)
 
 
 @pytest.mark.asyncio

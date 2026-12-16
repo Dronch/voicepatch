@@ -5,9 +5,10 @@ VoicePatch Python modules and treats the generated files under
 `schemas/json/v1/backend` as its wire contract.
 
 The client negotiates plain-text output, acknowledges gateway messages, ignores
-unknown additive event types, emits one generation for every committed user
-utterance, and resumes the same live session after a transient disconnect. The
-resume token remains in memory and is never logged.
+unknown additive event types, echoes every committed user utterance as one
+generation, and resumes the same live session after a transient disconnect. The
+resume token remains in memory and is never logged. Pass `--response` to replace
+the echo with fixed text.
 
 From a development checkout with the server extra installed:
 
