@@ -1,57 +1,94 @@
 # VoicePatch
 
-VoicePatch has no mandatory telemetry dependency. Embedded applications can pass
-a telemetry sink through `SessionRuntimeDependencies`; the default sink is a
-no-op. Install the optional OpenTelemetry API adapter with:
+VoicePatch is a provider-neutral runtime for real-time speech sessions. It
+connects media, voice activity detection, speech recognition, an application
+backend, speech synthesis, playback, and interruption handling without tying the
+application to one model vendor or transport.
 
-```bash
-pip install "voicepatch[otel]"
-```
+VoicePatch can run as an embedded Python library or as a standalone WebSocket
+service.
 
-The host application owns the OpenTelemetry SDK, providers, exporters, and
-structured-log destination. Telemetry sinks must remain non-blocking and avoid
-inline network export; use batching in the host SDK.
+> [!WARNING]
+> VoicePatch is alpha software. Its contracts are typed and versioned, but the
+> project is not yet recommended for production traffic.
 
-## Standalone server
+## What works today
 
-Install the optional ASGI and WebSocket dependencies with:
+- Embedded and standalone session runtimes
+- Versioned WebSocket/JSON media and backend protocols
+- Streaming playback with barge-in and cancellation
+- Replaceable VAD, STT, TTS, media, backend, persistence, and telemetry ports
+- Secret-free fake speech profile for development
+- Opt-in local speech with Silero VAD, sherpa-onnx STT, and Kokoro TTS
+- File-backed speech evaluation with captured audio and structured results
 
-```bash
-pip install "voicepatch[server]"
-```
+The reference real-speech profile is CPU-only and uses approximately 1 GB of
+process memory on the current development baseline. Model weights are downloaded
+explicitly and are not included in the package or container images.
 
-`voicepatch.server` provides `/v1/media` and `/v1/sessions` WebSocket boundaries,
-typed environment configuration, lifecycle supervision, and optional
-operational HTTP routes. The host supplies speech providers, persistence,
-authentication, telemetry, and routing policy.
+## Quick start
 
-## Local vertical slice
+Requirements: Docker with Compose and a browser with microphone access.
 
-Run the secret-free protocol/runtime example with:
+Start the deterministic local environment:
 
-```bash
+```console
 docker compose -f examples/local/compose.yaml up --build
 ```
 
-Open `http://127.0.0.1:8000` and connect to the default media endpoint. The
-environment uses microphone PCM with energy-based VAD, configured STT text, a
-paced TTS tone, and the external backend example. It exercises playback,
-barge-in, backend resume, health checks, and graceful process lifecycle without
-model weights or cloud services.
+Open <http://127.0.0.1:8000>, connect, and speak. The default profile uses fake
+speech providers, requires no model downloads, and exercises the complete
+browser-to-backend session path, including interruption and reconnect behavior.
 
-This is not a real speech-inference demo. Its anonymous endpoints are published
-on host loopback only and must not be exposed as a production deployment.
+Stop it with:
 
-An opt-in real speech overlay is also available. It keeps model downloads
-explicit and mounts the artifact cache read-only:
-
-```bash
-VOICEPATCH_ARTIFACT_CACHE=/path/to/cache docker compose \
-  -f examples/local/compose.yaml \
-  -f examples/local/compose.real.yaml \
-  up --build
+```console
+docker compose -f examples/local/compose.yaml down
 ```
 
-The overlay selects Silero VAD, sherpa-onnx streaming STT, and Kokoro TTS while
-retaining the same browser transport and external backend example. The local
-example README contains the explicit artifact fetch commands.
+The [local example](examples/local/README.md) contains the opt-in real-speech
+setup and its explicit model download commands. Python backend examples are
+available in [embedded](examples/backends/embedded/README.md) and
+[external](examples/backends/external/README.md) forms.
+
+## Installation
+
+Install the base Python package:
+
+```console
+pip install voicepatch
+```
+
+Optional extras keep server, telemetry, and local speech dependencies out of the
+base installation:
+
+```console
+pip install "voicepatch[server]"
+pip install "voicepatch[otel]"
+pip install "voicepatch[local-speech,vad-silero,stt-sherpa,tts-sherpa]"
+```
+
+The host application owns provider selection, authentication, routing,
+persistence, and telemetry export. Operational HTTP routes and telemetry are
+optional.
+
+## Current boundaries
+
+- The maintained reference transport is browser audio over WebSocket; gRPC and
+  telephony adapters are not implemented yet.
+- The real-speech profile is an opt-in local reference, not a production
+  capacity recommendation.
+- File-backed evaluation is not part of mandatory CI and its measurements are
+  not production performance claims.
+- Cloud speech providers are not bundled.
+
+## Development
+
+VoicePatch requires Python 3.12 and uses `uv`:
+
+```console
+make install
+make check
+```
+
+Licensed under the [Apache License 2.0](LICENSE).
