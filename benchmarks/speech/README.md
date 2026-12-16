@@ -104,3 +104,25 @@ The slice runs the public session runtime with real Silero VAD, sherpa-onnx STT,
 Kokoro TTS, the embedded echo backend example, and paced media transport. It
 checks normal response latency and confirmed-speech interruption without using a
 cloud service.
+
+Run the opt-in file-backed eval against one WAVE file or every `.wav` file in a
+directory. Accelerated mode measures quality and throughput; realtime mode also
+preserves input and output media pacing. Both modes save a response WAVE and the
+structured session journal for each run.
+
+```console
+uv run --extra vad-silero --extra stt-sherpa --extra tts-sherpa \
+  python -m benchmarks.speech.file_eval \
+  --cache-dir /path/to/cache \
+  --input /path/to/input.wav \
+  --output-dir /path/to/results \
+  --timing accelerated \
+  --reference-manifest benchmarks/speech/reference-transcripts.json
+```
+
+Pass a directory to `--input` for a corpus. An optional reference manifest is a
+JSON object mapping WAVE filenames to expected transcripts; when present, the
+report includes word error rate. Accelerated input defaults to `4x` so the VAD,
+STT, and control paths retain streaming order; adjust it with `--input-speed`.
+Model files are still resolved only from the explicit artifact cache, and this
+eval is not part of mandatory CI.

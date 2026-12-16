@@ -336,7 +336,7 @@ def _config() -> SessionRuntimeConfig:
         vad_end_threshold=0.3,
         speech_start_confirmation_ms=60,
         pause_notification_ms=250,
-        utterance_endpoint_ms=600,
+        utterance_endpoint_ms=500,
         pre_roll_ms=100,
         control_queue_capacity=64,
         command_result_cache_capacity=64,

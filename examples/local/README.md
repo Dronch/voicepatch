@@ -42,6 +42,10 @@ The real profile uses Silero VAD, sherpa-onnx streaming STT, and Kokoro TTS.
 Model initialization is part of process startup, so `/readyz` remains unavailable
 until all three shared providers have loaded and warmed successfully.
 
+Both profiles wait for 500 ms of silence before committing an utterance. Override
+the reference default when needed, for example with
+`VOICEPATCH_UTTERANCE_ENDPOINT_MS=350 docker compose ...`.
+
 Stop the environment:
 
 ```console
