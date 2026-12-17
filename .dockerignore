@@ -18,3 +18,5 @@ tests
 *.pth
 *.safetensors
 *.tflite
+*.wav
+*.events.json

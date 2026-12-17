@@ -46,10 +46,13 @@ Stop it with:
 docker compose -f examples/local/compose.yaml down
 ```
 
-The [local example](examples/local/README.md) contains the opt-in real-speech
-setup and its explicit model download commands. Python backend examples are
-available in [embedded](examples/backends/embedded/README.md) and
-[external](examples/backends/external/README.md) forms.
+The [local example](https://github.com/Dronch/voicepatch/blob/main/examples/local/README.md)
+contains the opt-in real-speech setup and its explicit model download commands.
+Python backend examples are available in
+[embedded](https://github.com/Dronch/voicepatch/blob/main/examples/backends/embedded/README.md)
+and
+[external](https://github.com/Dronch/voicepatch/blob/main/examples/backends/external/README.md)
+forms.
 
 ## Installation
 
@@ -65,7 +68,7 @@ base installation:
 ```console
 pip install "voicepatch[server]"
 pip install "voicepatch[otel]"
-pip install "voicepatch[local-speech,vad-silero,stt-sherpa,tts-sherpa]"
+pip install "voicepatch[vad-silero,stt-sherpa,tts-sherpa]"
 ```
 
 The host application owns provider selection, authentication, routing,
@@ -91,4 +94,5 @@ make install
 make check
 ```
 
-Licensed under the [Apache License 2.0](LICENSE).
+Licensed under the
+[Apache License 2.0](https://github.com/Dronch/voicepatch/blob/main/LICENSE).
