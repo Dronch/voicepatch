@@ -1,0 +1,79 @@
+name: Bug report
+description: Report a reproducible problem in VoicePatch
+title: ""
+labels: []
+assignees: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. For a suspected security vulnerability, do not continue here; use [private vulnerability reporting](https://github.com/Dronch/voicepatch/security/advisories/new).
+
+  - type: input
+    id: version
+    attributes:
+      label: VoicePatch version
+      description: Provide the installed version or exact commit.
+      placeholder: 0.1.0a2 or commit SHA
+    validations:
+      required: true
+
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment mode
+      options:
+        - Embedded Python library
+        - Standalone server
+        - Local Docker Compose example
+        - File-backed evaluation
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected component
+      options:
+        - Core session runtime
+        - Media or transport adapter
+        - VAD, STT, or TTS adapter
+        - Backend integration
+        - Standalone server
+        - Packaging, tooling, or examples
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: Describe what happened and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: Provide the smallest repeatable sequence, configuration, or code sample.
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include relevant OS, Python, installation, provider, browser, or container details.
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Additional diagnostics
+      description: Add minimal logs or traces if useful. Remove credentials, identifiers, audio, transcripts, and production data.
+    validations:
+      required: false
