@@ -49,7 +49,7 @@ services:
       VOICEPATCH_LOCAL_TRANSCRIPT: Hello from local speech
     init: true
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${VOICEPATCH_MEDIA_PORT:-8080}:8080"
     healthcheck:
       test:
         - CMD
