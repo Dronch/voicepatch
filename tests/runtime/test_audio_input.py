@@ -234,6 +234,7 @@ async def test_acoustic_commit_materializes_accumulated_final_chunks() -> None:
     assert committed[0].text == "hello world"
     assert committed[0].final_revision == 1
     assert committed[0].language == "en"
+    assert stt.sessions[0].recognition_epoch_count == 1
 
 
 @pytest.mark.asyncio

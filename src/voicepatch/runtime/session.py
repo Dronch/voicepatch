@@ -151,7 +151,18 @@ class _EmitTranscriptPartial:
     transcript: TranscriptEvent
 
 
-type _RuntimeEffect = ReducerEffect | _RecordCommand | _SendCommandResult | _EmitTranscriptPartial
+@dataclass(frozen=True, slots=True)
+class _StartSTTRecognitionEpoch:
+    pass
+
+
+type _RuntimeEffect = (
+    ReducerEffect
+    | _RecordCommand
+    | _SendCommandResult
+    | _EmitTranscriptPartial
+    | _StartSTTRecognitionEpoch
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -700,6 +711,9 @@ class SessionRuntime:
                 await handles.backend.send_result(effect.result)
             await self._dependencies.event_journal.append(effect.result)
             return
+        if isinstance(effect, _StartSTTRecognitionEpoch):
+            await handles.stt.start_recognition_epoch()
+            return
         if isinstance(
             effect,
             (
@@ -844,6 +858,7 @@ class SessionRuntime:
             if self._transcripts.is_duplicate_commit(event.utterance_id):
                 return
             transcript = self._transcripts.commit(event)
+            self._enqueue_effect(_StartSTTRecognitionEpoch())
             self._telemetry.metric("voicepatch_utterances_committed_total", MetricKind.COUNTER, 1)
             timestamp_ns = self._dependencies.clock.monotonic_ns()
             self._telemetry.trace(

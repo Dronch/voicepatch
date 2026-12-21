@@ -141,6 +141,12 @@ class ScriptedSTTSession:
     def events(self) -> AsyncIterator[TranscriptEvent]:
         return self._iterate_events()
 
+    async def start_recognition_epoch(self) -> None:
+        if self._finished:
+            return
+        self._speech_seen = False
+        self._silent_samples = 0
+
     async def finish_input(self) -> None:
         if self._finished:
             return

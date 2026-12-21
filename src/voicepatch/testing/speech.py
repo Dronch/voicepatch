@@ -101,6 +101,7 @@ class FakeSTTSession:
         self._finish_scenario = finish
         self._close_scenario = close
         self.written_frames: list[AudioFrame] = []
+        self.recognition_epoch_count = 0
         self.finish_count = 0
         self.close_count = 0
         self.input_finished = False
@@ -115,6 +116,12 @@ class FakeSTTSession:
 
     def events(self) -> AsyncIterator[TranscriptEvent]:
         return self._iterate_events()
+
+    async def start_recognition_epoch(self) -> None:
+        ensure_open(self.closed, "STT session")
+        if self.input_finished:
+            return
+        self.recognition_epoch_count += 1
 
     async def finish_input(self) -> None:
         ensure_open(self.closed, "STT session")

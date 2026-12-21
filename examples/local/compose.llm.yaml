@@ -1,0 +1,53 @@
+services:
+  backend:
+    image: voicepatch-llm-backend:local
+    build:
+      target: llm-backend
+    command:
+      - python
+      - -m
+      - examples.backends.external.llm.backend
+      - ws://voicepatch:8080/v1/sessions
+      - --inference-endpoint
+      - http://llm:8081/v1/chat/completions
+      - --forever
+    depends_on:
+      llm:
+        condition: service_healthy
+      voicepatch:
+        condition: service_healthy
+
+  llm:
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:bb30a85b3f1963cb1b731c0dc989a6762a5e9cfbb19005796aa0ee9cd8e01ba1
+    command:
+      - --model
+      - /models/sha256/74/74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db/qwen2.5-0.5b-instruct-q4_k_m.gguf
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8081"
+      - --ctx-size
+      - "2048"
+      - --parallel
+      - "1"
+      - --threads
+      - "${VOICEPATCH_LLM_THREADS:-4}"
+    init: true
+    ports:
+      - "127.0.0.1:${VOICEPATCH_LLM_PORT:-8081}:8081"
+    volumes:
+      - type: bind
+        source: ${VOICEPATCH_ARTIFACT_CACHE:?set VOICEPATCH_ARTIFACT_CACHE to the host model cache}
+        target: /models
+        read_only: true
+    healthcheck:
+      test:
+        - CMD
+        - curl
+        - --fail
+        - --silent
+        - http://127.0.0.1:8081/health
+      interval: 2s
+      timeout: 3s
+      retries: 60
+      start_period: 5s

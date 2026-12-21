@@ -235,6 +235,14 @@ class _SherpaSTTSession:
         self._events_started = True
         return self._iterate_events()
 
+    async def start_recognition_epoch(self) -> None:
+        async with self._lock:
+            self._ensure_open()
+            if self._input_finished:
+                return
+            self._stream = self._recognizer.create_stream()
+            self._last_partial = ""
+
     async def finish_input(self) -> None:
         async with self._lock:
             self._ensure_open()

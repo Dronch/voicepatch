@@ -42,8 +42,34 @@ The real profile uses Silero VAD, sherpa-onnx streaming STT, and Kokoro TTS.
 Model initialization is part of process startup, so `/readyz` remains unavailable
 until all three shared providers have loaded and warmed successfully.
 
-Both profiles wait for 500 ms of silence before committing an utterance. Override
-the reference default when needed, for example with
+For a local conversational backend, fetch the pinned Qwen model into the same
+artifact cache:
+
+```console
+uv run python scripts/provider_artifacts.py fetch \
+  examples/backends/external/llm/qwen2.5-0.5b-instruct-q4-k-m.json \
+  --cache-dir /path/to/cache --timeout-seconds 300
+```
+
+Then replace the deterministic echo backend with the LLM overlay:
+
+```console
+VOICEPATCH_ARTIFACT_CACHE=/path/to/cache docker compose \
+  -f examples/local/compose.yaml \
+  -f examples/local/compose.llm.yaml \
+  up --build
+```
+
+Add `-f examples/local/compose.real.yaml` before the LLM overlay to combine it
+with real VAD, STT, and TTS. The LLM model is mounted read-only and remains
+outside every image. `VOICEPATCH_LLM_THREADS` defaults to four and may be tuned
+for the host CPU. The base Compose file continues to use the deterministic echo
+backend and does not require the model or the LLM image. The inference endpoint
+is published on loopback port 8081 for local diagnostics; set
+`VOICEPATCH_LLM_PORT` to change it.
+
+The real-speech profile waits for 650 ms of silence before committing an
+utterance. The base profile uses 500 ms. Override either default with
 `VOICEPATCH_UTTERANCE_ENDPOINT_MS=350 docker compose ...`.
 
 Stop the environment:
@@ -53,7 +79,7 @@ docker compose -f examples/local/compose.yaml down
 ```
 
 Use the same pair of Compose files and `VOICEPATCH_ARTIFACT_CACHE` when stopping
-the real profile.
+the real or LLM profile.
 
 Only loopback host ports are published. The anonymous authenticators in this
 composition trust the private Compose network and must not be copied into a

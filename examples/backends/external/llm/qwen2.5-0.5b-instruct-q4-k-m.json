@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "provider": "qwen2.5-0.5b-instruct-q4-k-m",
+  "artifacts": [
+    {
+      "artifact_id": "model",
+      "kind": "weights",
+      "source_url": "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "revision": "9217f5db79a29953eb74d5343926648285ec7e67",
+      "sha256": "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
+      "size_bytes": 491400032,
+      "filename": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "licenses": [
+        {
+          "spdx_expression": "Apache-2.0",
+          "source_url": "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/blob/9217f5db79a29953eb74d5343926648285ec7e67/LICENSE",
+          "redistribution": "allowed",
+          "commercial_use": "allowed",
+          "notice": "Official Qwen GGUF quantization of Qwen2.5-0.5B-Instruct."
+        }
+      ]
+    }
+  ]
+}

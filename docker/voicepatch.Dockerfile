@@ -19,6 +19,19 @@ FROM source AS real-dependencies
 
 RUN uv sync --locked --extra server --extra vad-silero --extra stt-sherpa --extra tts-sherpa --no-editable
 
+FROM source AS llm-backend-dependencies
+
+RUN uv sync --locked --group llm-example --no-editable
+
+FROM llm-backend-dependencies AS llm-backend
+
+COPY examples ./examples
+
+RUN useradd --create-home --uid 10001 voicepatch
+USER voicepatch
+
+CMD ["python", "-m", "examples.backends.external.llm.backend", "ws://voicepatch:8080/v1/sessions", "--forever"]
+
 FROM real-dependencies AS real-speech
 
 COPY examples ./examples

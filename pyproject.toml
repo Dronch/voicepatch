@@ -53,6 +53,7 @@ local-speech = [
 
 [dependency-groups]
 dev = [
+    "httpx>=0.28,<1",
     "import-linter>=2.17,<3",
     "mypy>=1.18,<2",
     "numpy>=1.26,<3",
@@ -66,6 +67,10 @@ dev = [
     "starlette>=1.10,<2",
     "twine>=6.2,<7",
     "uvicorn>=0.56,<1",
+    "websockets>=17.4,<18",
+]
+llm-example = [
+    "httpx>=0.28,<1",
     "websockets>=17.4,<18",
 ]
 
@@ -107,6 +112,7 @@ show_error_codes = true
 minversion = "9.0"
 addopts = ["--strict-config", "--strict-markers", "-ra"]
 testpaths = ["tests"]
+pythonpath = ["."]
 asyncio_mode = "strict"
 asyncio_default_fixture_loop_scope = "function"
 asyncio_default_test_loop_scope = "function"

@@ -137,6 +137,42 @@ async def test_sherpa_session_emits_monotonic_partials_and_final_across_restart(
 
 
 @pytest.mark.asyncio
+async def test_sherpa_session_starts_fresh_decoder_for_new_recognition_epoch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recognizer = _FakeRecognizer(("three plus four", "seven minus three", "seven minus three"))
+    provider = SherpaSTTProvider(
+        encoder_path=Path("encoder.onnx"),
+        decoder_path=Path("decoder.onnx"),
+        joiner_path=Path("joiner.onnx"),
+        tokens_path=Path("tokens.txt"),
+    )
+    monkeypatch.setattr(provider, "_load_recognizer", lambda: recognizer)
+    await provider.start()
+    session = await provider.open_session(
+        _context(), AudioFormat(sample_rate_hz=16_000), language="en"
+    )
+
+    await session.write(_frame(0))
+    await session.start_recognition_epoch()
+    await session.write(_frame(1))
+    await session.finish_input()
+    events = [event async for event in session.events()]
+
+    assert [event.text for event in events] == [
+        "three plus four",
+        "seven minus three",
+        "seven minus three",
+    ]
+    assert [event.kind for event in events] == [
+        TranscriptKind.PARTIAL,
+        TranscriptKind.PARTIAL,
+        TranscriptKind.FINAL,
+    ]
+    assert len(recognizer.streams) == 2
+
+
+@pytest.mark.asyncio
 async def test_sherpa_provider_requires_start_and_supported_language() -> None:
     provider = SherpaSTTProvider(
         encoder_path=Path("encoder.onnx"),
