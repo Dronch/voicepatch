@@ -118,7 +118,9 @@ class LLMSessionController:
         self._active_generation: asyncio.Task[None] | None = None
         self._reply: _Reply | None = None
         self._speaking_utterance: object = None
+        self._speech_paused = False
         self._interrupted_reply: tuple[object, tuple[str, ...]] | None = None
+        self._interruption_answered = False
         self.finished = False
 
     @property
@@ -129,41 +131,60 @@ class LLMSessionController:
         event_type = string_value(payload.get("type"), "event type")
         if event_type == "user.speech.started":
             self._speaking_utterance = payload.get("utterance_id")
+            self._speech_paused = False
             self._interrupted_reply = None
+            self._interruption_answered = False
             await self.cancel_generation()
+            return
+        if event_type in ("user.speech.paused", "user.speech.resumed"):
+            if payload.get("utterance_id") == self._speaking_utterance:
+                self._speech_paused = event_type == "user.speech.paused"
+                if self._speech_paused:
+                    self._continue_interrupted_reply(envelope)
             return
         if event_type == "playback.outcome" and payload.get("outcome") == "interrupted":
             reply = self._reply
             if reply is not None and reply.generation_id == payload.get("generation_id"):
                 self._interrupted_reply = (self._speaking_utterance, reply.continuation(payload))
                 self._reply = None
+                if self._speech_paused:
+                    self._continue_interrupted_reply(envelope)
             return
         if event_type == "user.utterance.committed":
             event_id = string_value(payload.get("event_id"), "event ID")
             if event_id in self._processed_event_set:
                 return
             self._remember_event(event_id)
-            await self.cancel_generation()
             text = string_value(payload.get("text"), "committed utterance text")
             language = payload.get("language")
             if language is not None and not isinstance(language, str):
                 raise BackendProtocolError("utterance language must be a string or null")
             self._conversation("user", text)
             interrupted = self._interrupted_reply
+            if interrupted is not None and interrupted[0] == payload.get("utterance_id"):
+                self._continue_interrupted_reply(envelope)
+                self._interrupted_reply = None
+                return
             self._interrupted_reply = None
             self._speaking_utterance = None
-            fixed_segments = (
-                (INTERRUPTION_NOTICE, *interrupted[1])
-                if interrupted is not None and interrupted[0] == payload.get("utterance_id")
-                else None
-            )
+            self._speech_paused = False
+            await self.cancel_generation()
             self._active_generation = asyncio.create_task(
-                self._generate(envelope, text, language, fixed_segments=fixed_segments)
+                self._generate(envelope, text, language, fixed_segments=None)
             )
             return
         if event_type == "session.closed":
             self.finished = True
             await self.cancel_generation()
+
+    def _continue_interrupted_reply(self, cause: JsonObject) -> None:
+        interrupted = self._interrupted_reply
+        if interrupted is None or self._interruption_answered:
+            return
+        self._interruption_answered = True
+        self._active_generation = asyncio.create_task(
+            self._generate(cause, "", "en", fixed_segments=(INTERRUPTION_NOTICE, *interrupted[1]))
+        )
 
     async def cancel_generation(self) -> None:
         task = self._active_generation
@@ -380,7 +401,9 @@ class LocalLLMBackendClient:
         self._headers = dict(headers or {})
         self._reconnect_attempts = reconnect_attempts
         self._reconnect_delay_seconds = reconnect_delay_seconds
-        self._wire = BackendWireState(("user.speech.started",))
+        self._wire = BackendWireState(
+            ("user.speech.started", "user.speech.paused", "user.speech.resumed")
+        )
         self._on_event = on_event
         self._websocket: ClientConnection | None = None
         self._send_lock = asyncio.Lock()

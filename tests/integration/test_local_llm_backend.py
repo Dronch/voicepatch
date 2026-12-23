@@ -167,14 +167,14 @@ async def test_llm_controller_cancels_generation_on_barge_in() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("played_content", "remaining"),
+    ("played_content", "remaining", "pause_before_outcome"),
     [
-        (None, ["The second sentence.", "The final sentence."]),
-        ("The second sentence.", ["The final sentence."]),
+        (None, ["The second sentence.", "The final sentence."], False),
+        ("The second sentence.", ["The final sentence."], True),
     ],
 )
 async def test_llm_controller_continues_interrupted_reply_without_inference(
-    played_content: str | None, remaining: list[str]
+    played_content: str | None, remaining: list[str], pause_before_outcome: bool
 ) -> None:
     inference = _FakeInference((("The first sentence. The second sentence. The final sentence.",),))
     commands: list[JsonObject] = []
@@ -190,6 +190,7 @@ async def test_llm_controller_continues_interrupted_reply_without_inference(
     initial_commands = len(commands)
     segment = commands[2]["segment"]
     started = _event("start", "user.speech.started", utterance_id="barge-in")
+    paused = _event("pause", "user.speech.paused", utterance_id="barge-in")
     interrupted = _event(
         "interrupted",
         "playback.outcome",
@@ -203,13 +204,20 @@ async def test_llm_controller_continues_interrupted_reply_without_inference(
     )
 
     await controller.handle_event(*started)
+    if pause_before_outcome:
+        await controller.handle_event(*paused)
     await controller.handle_event(*interrupted)
-    await controller.handle_event(*committed)
+    if not pause_before_outcome:
+        await controller.handle_event(*paused)
     await controller.wait_idle()
-    await controller.handle_event(*committed)
-
     response = commands[initial_commands:]
+    if not pause_before_outcome:
+        await controller.handle_event(*committed)
+        await controller.handle_event(*committed)
+        await controller.wait_idle()
+
     assert len(inference.requests) == 1
+    assert commands[initial_commands:] == response
     assert response[0]["type"] == "generation.start"
     assert response[-1]["type"] == "generation.finish"
     assert [command["segment"]["content"] for command in response[1:-1]] == [

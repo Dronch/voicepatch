@@ -5,9 +5,10 @@ bounded multi-turn conversation. It streams an OpenAI-compatible response from
 a separate `llama-server`, converts token deltas into short plain-text speech
 segments, and cancels inference on barge-in.
 
-When the backend receives an interrupted playback outcome, it waits for the
-interrupting utterance to commit, then says “Please don't interrupt me” and
-continues the interrupted answer without another LLM request. The example uses
+After an interrupted playback outcome and a pause in the interrupting speech,
+the backend says “Please don't interrupt me” and continues the interrupted
+answer. The pause works even when STT produces no transcript. A subsequent
+commit of the same utterance does not trigger an LLM request. The example uses
 English for the reference speech providers. If the event identifies a fully
 played text prefix, the backend skips it. Without word alignment, it resumes
 from the beginning of the interrupted text segment and may repeat part of that
