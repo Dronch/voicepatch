@@ -56,6 +56,7 @@ container-check:
 	VOICEPATCH_ARTIFACT_CACHE=/tmp docker compose -f examples/local/compose.yaml -f examples/local/compose.real.yaml config --quiet
 	VOICEPATCH_ARTIFACT_CACHE=/tmp docker compose -f examples/local/compose.yaml -f examples/local/compose.llm.yaml config --quiet
 	VOICEPATCH_ARTIFACT_CACHE=/tmp docker compose -f examples/local/compose.yaml -f examples/local/compose.real.yaml -f examples/local/compose.llm.yaml config --quiet
+	VOICEPATCH_POSTGRES_PASSWORD=compose-check docker compose -f examples/local/compose.yaml -f examples/local/compose.operations.yaml config --quiet
 	docker compose -f examples/local/compose.yaml build
 
 release-tag-check:

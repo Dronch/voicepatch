@@ -13,11 +13,13 @@ COPY src ./src
 
 FROM source AS fake-dependencies
 
-RUN uv sync --locked --extra server --no-editable
+ARG VOICEPATCH_OPERATIONAL
+RUN uv sync --locked --extra server ${VOICEPATCH_OPERATIONAL:+--extra postgres --extra otlp} --no-editable
 
 FROM source AS real-dependencies
 
-RUN uv sync --locked --extra server --extra vad-silero --extra stt-sherpa --extra tts-sherpa --no-editable
+ARG VOICEPATCH_OPERATIONAL
+RUN uv sync --locked --extra server --extra vad-silero --extra stt-sherpa --extra tts-sherpa ${VOICEPATCH_OPERATIONAL:+--extra postgres --extra otlp} --no-editable
 
 FROM source AS llm-backend-dependencies
 

@@ -1,0 +1,59 @@
+services:
+  voicepatch:
+    image: voicepatch-operations:local
+    build:
+      args:
+        VOICEPATCH_OPERATIONAL: "1"
+    environment:
+      VOICEPATCH_POSTGRES_DSN: "host=postgres dbname=voicepatch user=voicepatch"
+      VOICEPATCH_PERSISTENCE_MODE: required
+      PGPASSWORD: ${VOICEPATCH_POSTGRES_PASSWORD:?set VOICEPATCH_POSTGRES_PASSWORD}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      otel-collector:
+        condition: service_started
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: voicepatch
+      POSTGRES_USER: voicepatch
+      POSTGRES_PASSWORD: ${VOICEPATCH_POSTGRES_PASSWORD:?set VOICEPATCH_POSTGRES_PASSWORD}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "voicepatch", "-d", "voicepatch"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  migrate:
+    image: postgres:17-alpine
+    command: ["psql", "-X", "-f", "/migrations/migrate.sql"]
+    environment:
+      PGHOST: postgres
+      PGUSER: voicepatch
+      PGDATABASE: voicepatch
+      PGPASSWORD: ${VOICEPATCH_POSTGRES_PASSWORD:?set VOICEPATCH_POSTGRES_PASSWORD}
+      PGCONNECT_TIMEOUT: "5"
+    volumes:
+      - ../../db/postgres:/migrations:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  otel-collector:
+    image: otel/opentelemetry-collector:0.167.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  postgres-data:

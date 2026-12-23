@@ -94,6 +94,53 @@ When the endpoint is unset, the gateway does not initialize the OTel SDK.
   records increases in the browser's underrun count. The local LLM backend's
   `llm.generation` event reports model generation separately.
 
+## Postgres and OTLP Collector overlay
+
+Set `VOICEPATCH_POSTGRES_PASSWORD` in your environment or supply it through a
+local Compose environment file. From the repository root, start the overlay
+with its own project name and loopback ports:
+
+```sh
+export COMPOSE_PROJECT_NAME=voicepatch-operations
+export COMPOSE_FILE=examples/local/compose.yaml:examples/local/compose.operations.yaml
+export VOICEPATCH_MEDIA_PORT=8180 VOICEPATCH_BROWSER_PORT=8181
+docker compose up --build --wait
+```
+
+The gateway waits for the migration job to succeed, then opens its Postgres
+writer in `required` mode. Postgres and the Collector are reachable from the
+Compose network. The browser is at `http://127.0.0.1:8181`. To use real
+speech, insert `examples/local/compose.real.yaml` before the operations
+overlay in `COMPOSE_FILE` and set `VOICEPATCH_ARTIFACT_CACHE`.
+
+With the fake speech profile, run one session without a microphone:
+
+```sh
+uv run --extra server python -m benchmarks.llm.media_smoke \
+  --endpoint ws://127.0.0.1:8180/v1/media
+```
+
+Use the returned session ID to inspect the journal and playback ledger:
+
+```sh
+docker compose exec -T postgres psql -X -U voicepatch -d voicepatch \
+  -v session_id='<session-id>' <<'SQL'
+SELECT record_type, outcome FROM voicepatch.event_journal
+WHERE session_id = :'session_id' ORDER BY position;
+
+SELECT stage, count(*) FROM voicepatch.playback_ledger
+WHERE session_id = :'session_id' GROUP BY stage ORDER BY stage;
+SQL
+```
+
+Look for `session.closed` with outcome `completed` and playback rows at the
+`sent` stage. Use `docker compose logs otel-collector` to see the
+`voicepatch.response.first_audio` span, the
+`voicepatch_commit_to_first_audio_ms` metric, and the `session.run_finished`
+log. The Collector writes these signals to its container logs. Run
+`docker compose down` when done. The Postgres volume keeps session metadata
+between runs.
+
 Stop the environment:
 
 ```console
