@@ -230,6 +230,7 @@ async def test_barge_in_breaks_playback_once_and_reports_audible_prefix() -> Non
     ledger = InMemoryLedgerStore()
     telemetry = TelemetryRecorder()
     terminations: list[GenerationTerminated] = []
+    clock = ManualClock()
 
     async def report(event: GenerationTerminated) -> None:
         terminations.append(event)
@@ -243,7 +244,7 @@ async def test_barge_in_breaks_playback_once_and_reports_audible_prefix() -> Non
         tts,
         transport,
         ledger,
-        ManualClock(),
+        clock,
         DeterministicIdentifierSource(),
         report,
         lambda effect: None,
@@ -259,11 +260,12 @@ async def test_barge_in_breaks_playback_once_and_reports_audible_prefix() -> Non
     )
     generation_worker = asyncio.create_task(runtime.run_generation_worker())
     playback_worker = asyncio.create_task(runtime.run_playback_worker())
-    interruption = InterruptGeneration(generation_id, turn_id)
+    interruption = InterruptGeneration(generation_id, turn_id, confirmed_at_ns=0)
 
     await runtime.apply(StartGeneration(generation_id, turn_id))
     await runtime.apply(SynthesizeSegment(generation_id, turn_id, segment))
     await _wait_until(lambda: transport.sent_audio == [_frame(0)])
+    clock.advance_ns(12_000_000)
     await runtime.apply(interruption)
     await runtime.apply(interruption)
     await _wait_until(lambda: provider.sessions[0].generations[0].closed)
@@ -290,7 +292,10 @@ async def test_barge_in_breaks_playback_once_and_reports_audible_prefix() -> Non
     ]
     assert played_records[-1].played_sample_count == 480
     metric_names = {metric.name for metric in telemetry.metrics}
-    assert "voicepatch_barge_in_stop_ms" in metric_names
+    assert [
+        metric.value for metric in telemetry.metrics if metric.name == "voicepatch_barge_in_stop_ms"
+    ] == [12]
+    assert any(log.event == "playback.break_sent" for log in telemetry.logs)
     assert "voicepatch_cancellations_total" in metric_names
 
 

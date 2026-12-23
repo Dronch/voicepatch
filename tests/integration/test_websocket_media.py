@@ -271,17 +271,18 @@ async def test_media_websocket_streams_pcm_and_breaks_playback() -> None:
         await break_task
         await cancelled_send_task
         await asyncio.sleep(0)
-        await websocket.send(
-            json.dumps(
-                {
-                    "protocol_version": 1,
-                    "type": "playback.progress",
-                    "played_sample_count": 240,
-                    "buffered_sample_count": 0,
-                    "underrun_count": 0,
-                }
+        for underrun_count in (2, 2, 3):
+            await websocket.send(
+                json.dumps(
+                    {
+                        "protocol_version": 1,
+                        "type": "playback.progress",
+                        "played_sample_count": 240,
+                        "buffered_sample_count": 0,
+                        "underrun_count": underrun_count,
+                    }
+                )
             )
-        )
         await websocket.send('{"protocol_version":1,"type":"media.stop"}')
         await admission.runtime.shutdown_requested.wait()
 
@@ -300,6 +301,12 @@ async def test_media_websocket_streams_pcm_and_breaks_playback() -> None:
         assert admission.runtime.shutdowns == [(SessionOutcome.COMPLETED, None)]
         assert any(metric.name == "voicepatch_media_played_samples" for metric in telemetry.metrics)
         assert any(metric.name == "voicepatch_media_pacing_lag_ms" for metric in telemetry.metrics)
+        assert [
+            metric.value
+            for metric in telemetry.metrics
+            if metric.name == "voicepatch_media_underruns_total"
+        ] == [2, 1]
+        assert sum(log.event == "playback.buffer_underrun" for log in telemetry.logs) == 2
 
 
 @pytest.mark.asyncio

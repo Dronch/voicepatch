@@ -258,7 +258,11 @@ class SessionRuntime:
             subscriptions,
             negotiated_capabilities,
         )
-        self._telemetry = TelemetryEmitter(dependencies.telemetry, dependencies.clock)
+        self._telemetry = TelemetryEmitter(
+            dependencies.telemetry,
+            dependencies.clock,
+            context=(("session_id", str(context.session_id)),),
+        )
         self._state = SessionState.initial(context.session_id)
         self._control_queue = BoundedControlQueue[_ControlEnvelope](config.control_queue_capacity)
         self._effect_queue = BoundedControlQueue[_EffectEnvelope](config.control_queue_capacity)
@@ -642,7 +646,7 @@ class SessionRuntime:
                     return
                 continue
             if isinstance(message, _TurnEventReceived):
-                self._apply_turn_event(message.event)
+                self._apply_turn_event(message.event, envelope.enqueued_at_ns)
                 self._maybe_terminate()
                 continue
             if isinstance(message, _TranscriptReceived):
@@ -736,15 +740,15 @@ class SessionRuntime:
                     isinstance(effect, EmitSessionClosed)
                     and self._dependencies.persistence is not None
                 ):
-                    await self._execute_effect(effect)
+                    await self._execute_effect(effect, envelope.enqueued_at_ns)
                 else:
-                    await self._run_operation(self._execute_effect(effect))
+                    await self._run_operation(self._execute_effect(effect, envelope.enqueued_at_ns))
             except Exception as error:
                 await self._put_control(_EffectFailed(effect, error))
             else:
                 await self._put_control(_EffectSucceeded(effect))
 
-    async def _execute_effect(self, effect: _RuntimeEffect) -> None:
+    async def _execute_effect(self, effect: _RuntimeEffect, enqueued_at_ns: int) -> None:
         handles = self._require_handles()
         if isinstance(effect, _RecordCommand):
             await self._dependencies.event_journal.append(effect.command)
@@ -817,6 +821,7 @@ class SessionRuntime:
                 language=effect.transcript.language,
             )
         elif isinstance(effect, EmitUtteranceCommitted):
+            self._require_playback().note_utterance_commit(enqueued_at_ns)
             event = UserUtteranceCommittedEvent(
                 event_id=EventId(self._dependencies.identifiers.next_uuid()),
                 session_id=self._context.session_id,
@@ -908,14 +913,14 @@ class SessionRuntime:
         await self._dependencies.ledger_store.flush(event.session_id)
         await self._dependencies.event_journal.flush(event.session_id)
 
-    def _apply_turn_event(self, event: TurnEvent) -> None:
+    def _apply_turn_event(self, event: TurnEvent, observed_at_ns: int) -> None:
         if (
             self._state.lifecycle is SessionLifecycle.DRAINING
             and self._state.user_speech.phase is UserSpeechPhase.IDLE
         ):
             return
         if isinstance(event, TurnSpeechStarted):
-            self._apply(SpeechStarted(event.utterance_id, barge_in=event.barge_in))
+            self._apply(SpeechStarted(event.utterance_id, event.barge_in, observed_at_ns))
             if event.barge_in:
                 self._telemetry.metric("voicepatch_barge_ins_total", MetricKind.COUNTER, 1)
         elif isinstance(event, TurnSpeechPaused):

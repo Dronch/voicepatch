@@ -160,7 +160,9 @@ class PlaybackRuntime:
         self._identifiers = identifiers
         self._report_termination = report_termination
         self._emit_effect = emit_effect
-        self._telemetry = TelemetryEmitter(telemetry, clock)
+        self._telemetry = TelemetryEmitter(
+            telemetry, clock, context=(("session_id", str(session_id)),)
+        )
         self._operations: asyncio.Queue[_GenerationOperation] = asyncio.Queue(operation_capacity)
         self._outbound = _OutboundQueue(output_format, queue_capacity_ms, self._record_queue_depth)
         self._generation_idle = asyncio.Event()
@@ -173,6 +175,11 @@ class PlaybackRuntime:
         self._active_send_item: _AudioItem | None = None
         self._played_prefix: _PlayedPrefix | None = None
         self._epoch = 0
+        self._pending_commit_at_ns: int | None = None
+        self._response_commit_at_ns: int | None = None
+
+    def note_utterance_commit(self, timestamp_ns: int) -> None:
+        self._pending_commit_at_ns = timestamp_ns
 
     async def apply(
         self,
@@ -188,6 +195,8 @@ class PlaybackRuntime:
             self._active_generation_id = effect.generation_id
             self._active_turn_id = effect.turn_id
             self._played_prefix = None
+            self._response_commit_at_ns = self._pending_commit_at_ns
+            self._pending_commit_at_ns = None
             self._epoch += 1
             self._telemetry.metric("voicepatch_generations_started_total", MetricKind.COUNTER, 1)
             return
@@ -197,6 +206,8 @@ class PlaybackRuntime:
         if isinstance(effect, CancelGeneration):
             await self._cancel(effect)
             return
+        if isinstance(effect, FinishGeneration):
+            self._telemetry.log("generation.finish_requested", LogLevel.INFO)
         await self._operations.put(effect)
 
     async def shutdown(self) -> None:
@@ -288,6 +299,17 @@ class PlaybackRuntime:
                     self._active_send_item = None
             if item.generation_id != self._active_generation_id:
                 continue
+            commit_at_ns = self._response_commit_at_ns
+            if commit_at_ns is not None:
+                self._response_commit_at_ns = None
+                sent_at_ns = self._clock.monotonic_ns()
+                self._telemetry.metric(
+                    "voicepatch_commit_to_first_audio_ms",
+                    MetricKind.HISTOGRAM,
+                    (sent_at_ns - commit_at_ns) / 1_000_000,
+                    unit="ms",
+                )
+                self._telemetry.trace("voicepatch.response.first_audio", commit_at_ns, sent_at_ns)
             self._played_prefix = _PlayedPrefix(
                 generation_id=item.generation_id,
                 segment=item.segment,
@@ -452,14 +474,16 @@ class PlaybackRuntime:
         if effect.generation_id != self._active_generation_id:
             return
         self._epoch += 1
-        started_at_ns = self._clock.monotonic_ns()
+        confirmed_at_ns = (
+            self._clock.monotonic_ns() if effect.confirmed_at_ns is None else effect.confirmed_at_ns
+        )
         active_tts = self._active_tts
         completed_send_item = self._completed_send_item(effect.generation_id)
         self._active_generation_id = None
         self._active_turn_id = None
         await self._outbound.clear()
         self._drain_operations()
-        operations: list[Awaitable[None]] = [self._transport.break_playback()]
+        operations: list[Awaitable[None]] = [self._break_playback(confirmed_at_ns)]
         if active_tts is not None:
             operations.append(active_tts.cancel())
         if (
@@ -479,12 +503,6 @@ class PlaybackRuntime:
             )
             await self._report_failure(effect.generation_id, code, "playback interruption failed")
             return
-        self._telemetry.metric(
-            "voicepatch_barge_in_stop_ms",
-            MetricKind.HISTOGRAM,
-            (self._clock.monotonic_ns() - started_at_ns) / 1_000_000,
-            unit="ms",
-        )
         self._telemetry.metric(
             "voicepatch_cancellations_total",
             MetricKind.COUNTER,
@@ -531,6 +549,18 @@ class PlaybackRuntime:
                 interruption=interruption,
             )
         )
+
+    async def _break_playback(self, confirmed_at_ns: int) -> None:
+        await self._transport.break_playback()
+        stopped_at_ns = self._clock.monotonic_ns()
+        self._telemetry.metric(
+            "voicepatch_barge_in_stop_ms",
+            MetricKind.HISTOGRAM,
+            (stopped_at_ns - confirmed_at_ns) / 1_000_000,
+            unit="ms",
+        )
+        self._telemetry.trace("voicepatch.playback.break", confirmed_at_ns, stopped_at_ns)
+        self._telemetry.log("playback.break_sent", LogLevel.INFO)
 
     async def _fail_generation(
         self,

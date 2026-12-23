@@ -46,6 +46,10 @@ tts-sherpa = [
 otel = [
     "opentelemetry-api>=1.46.1,<2",
 ]
+otlp = [
+    "opentelemetry-sdk>=1.46.1,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.1,<2",
+]
 postgres = [
     "psycopg[binary,pool]>=3.3.11,<4",
 ]

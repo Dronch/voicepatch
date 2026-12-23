@@ -70,6 +70,7 @@ class BackendClosed:
 class SpeechStarted:
     utterance_id: UtteranceId
     barge_in: bool = False
+    confirmed_at_ns: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,6 +222,7 @@ class FinishGeneration:
 class InterruptGeneration:
     generation_id: GenerationId
     turn_id: TurnId
+    confirmed_at_ns: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -395,7 +397,7 @@ def _start_speech(state: SessionState, input: SpeechStarted) -> ReducerResult:
         )
         return _accept(
             next_state,
-            InterruptGeneration(active.generation_id, active.turn_id),
+            InterruptGeneration(active.generation_id, active.turn_id, input.confirmed_at_ns),
             EmitSpeechStarted(input.utterance_id),
         )
     return _accept(next_state, EmitSpeechStarted(input.utterance_id))

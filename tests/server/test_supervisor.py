@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 
+from voicepatch.ports import TraceStatus
 from voicepatch.server import ProcessLifecycle, ProcessPhase, StandaloneSupervisor
 from voicepatch.testing import ManualClock, TelemetryRecorder
 
@@ -160,13 +161,15 @@ async def test_supervisor_forces_cleanup_after_shared_deadline() -> None:
         clock,
         100,
         telemetry,
+        event_loop_interval_ms=10,
     )
     running = asyncio.create_task(supervisor.run())
     await _wait_for_phase(lifecycle, ProcessPhase.READY)
+    clock.advance_ns(15_000_000)
     supervisor.request_shutdown()
     await _wait_for_phase(lifecycle, ProcessPhase.DRAINING)
     for _ in range(100):
-        if clock.pending_waiter_count:
+        if clock.pending_waiter_count == 2:
             break
         await asyncio.sleep(0)
 
@@ -178,6 +181,18 @@ async def test_supervisor_forces_cleanup_after_shared_deadline() -> None:
     assert listener.close_count == 1
     assert any(
         metric.name == "voicepatch_process_forced_shutdowns_total" for metric in telemetry.metrics
+    )
+    assert any(log.event == "process.shutdown_forced" for log in telemetry.logs)
+    assert any(
+        trace.name == "voicepatch.process.drain" and trace.status is TraceStatus.ERROR
+        for trace in telemetry.traces
+    )
+    assert [
+        metric.value for metric in telemetry.metrics if metric.name == "voicepatch_process_drain_ms"
+    ] == [75]
+    assert any(
+        metric.name == "voicepatch_event_loop_lag_ms" and metric.value == 5
+        for metric in telemetry.metrics
     )
 
 

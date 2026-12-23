@@ -42,9 +42,10 @@ class SafeTelemetry:
 
 
 class TelemetryEmitter(SafeTelemetry):
-    def __init__(self, sink: Telemetry, clock: Clock) -> None:
+    def __init__(self, sink: Telemetry, clock: Clock, *, context: TelemetryAttributes = ()) -> None:
         super().__init__(sink)
         self._clock = clock
+        self._context = context
 
     def metric(
         self,
@@ -74,7 +75,7 @@ class TelemetryEmitter(SafeTelemetry):
                 started_at_ns,
                 ended_at_ns,
                 status=status,
-                attributes=attributes,
+                attributes=self._context + attributes,
                 traceparent=traceparent,
                 tracestate=tracestate,
             )
@@ -109,7 +110,7 @@ class TelemetryEmitter(SafeTelemetry):
                 event,
                 level,
                 self._clock.monotonic_ns(),
-                attributes=attributes,
+                attributes=self._context + attributes,
             )
         )
 

@@ -5,6 +5,7 @@ from starlette.applications import Starlette
 
 from voicepatch import SessionRegistry, SessionRegistryDependencies
 from voicepatch.contracts import CapabilityMap, ErrorCode, RoutingScopeId
+from voicepatch.observability import NO_OP_TELEMETRY
 from voicepatch.ports import (
     AuthenticationRejected,
     BackendAttachmentAuthorizer,
@@ -142,6 +143,7 @@ def create_standalone_process(
             if isinstance(provider, ProcessInitializer)
         )
         + tuple(resources),
+        event_loop_interval_ms=None if dependencies.telemetry is NO_OP_TELEMETRY else 1_000,
     )
     return StandaloneProcess(app, lifecycle, registry, supervisor)
 

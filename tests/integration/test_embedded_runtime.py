@@ -11,6 +11,7 @@ from voicepatch import (
     SessionRuntimeDependencies,
     STTInputMode,
 )
+from voicepatch.adapters.observability.otlp import OtlpTelemetry
 from voicepatch.contracts import (
     AudioFormat,
     AudioFrame,
@@ -42,6 +43,8 @@ from voicepatch.contracts import (
     UserTranscriptPartialEvent,
     UserUtteranceCommittedEvent,
 )
+from voicepatch.observability import NO_OP_TELEMETRY
+from voicepatch.ports import LogLevel, StructuredLogRecord, Telemetry
 from voicepatch.runtime.state import SessionLifecycle
 from voicepatch.testing import (
     AsyncGate,
@@ -181,7 +184,7 @@ def _owned_task_names(context: SessionContext) -> list[str]:
     return [task.get_name() for task in asyncio.all_tasks() if task.get_name().startswith(prefix)]
 
 
-async def _run_normal_flow() -> _ScenarioEvidence:
+async def _run_normal_flow(telemetry: Telemetry = NO_OP_TELEMETRY) -> _ScenarioEvidence:
     context = _context()
     command_gate = AsyncGate()
     commands = _commands(context)
@@ -227,6 +230,7 @@ async def _run_normal_flow() -> _ScenarioEvidence:
             event_journal=journal,
             clock=ManualClock(),
             identifiers=DeterministicIdentifierSource(),
+            telemetry=telemetry,
         ),
         subscriptions=(
             BackendSubscription.USER_SPEECH_STARTED,
@@ -327,6 +331,55 @@ async def test_normal_flow_is_complete_and_deterministically_ordered() -> None:
         "generation.outcome",
         "session.closed",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response_code", [200, 400])
+async def test_otlp_exports_session_signals_and_isolates_collector_rejection(
+    response_code: int,
+) -> None:
+    pytest.importorskip("opentelemetry.exporter.otlp.proto.http")
+    requests: dict[bytes, list[bytes]] = {}
+    first_request = asyncio.Event()
+
+    async def collect(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            headers = (await reader.readuntil(b"\r\n\r\n")).lower().splitlines()
+            path = headers[0].split()[1]
+            size = next(
+                int(header.split(b":", 1)[1])
+                for header in headers
+                if header.startswith(b"content-length:")
+            )
+            requests.setdefault(path, []).append(await reader.readexactly(size))
+            writer.write(
+                f"HTTP/1.1 {response_code} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode()
+            )
+            await writer.drain()
+            first_request.set()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    collector = await asyncio.start_server(collect, "127.0.0.1", 0)
+    port = collector.sockets[0].getsockname()[1]
+    telemetry = OtlpTelemetry(f"http://127.0.0.1:{port}", close_timeout_ms=2_000)
+
+    async with collector:
+        await telemetry.start()
+        try:
+            telemetry.record_log(StructuredLogRecord("collector.probe", LogLevel.WARNING, 0))
+            async with asyncio.timeout(3):
+                await first_request.wait()
+                await _run_normal_flow(telemetry)
+        finally:
+            await telemetry.aclose()
+
+    assert b"voicepatch.response.first_audio" in b"".join(requests[b"/v1/traces"])
+    assert b"voicepatch_commit_to_first_audio_ms" in b"".join(requests[b"/v1/metrics"])
+    assert b"session_id" not in b"".join(requests[b"/v1/metrics"])
+    assert b"session.run_finished" in b"".join(requests[b"/v1/logs"])
+    assert b"session_id" in b"".join(requests[b"/v1/logs"])
 
 
 @pytest.mark.asyncio

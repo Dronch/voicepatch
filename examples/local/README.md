@@ -72,6 +72,28 @@ The real-speech profile waits for 650 ms of silence before committing an
 utterance. The base profile uses 500 ms. Override either default with
 `VOICEPATCH_UTTERANCE_ENDPOINT_MS=350 docker compose ...`.
 
+## Optional OpenTelemetry export
+
+To run the reference gateway directly with an existing OTLP/HTTP collector:
+
+```console
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 \
+  uv run --extra server --extra otlp python -m examples.local.server
+```
+
+Set `OTEL_SERVICE_NAME` to override the default service name, `voicepatch`.
+The exporter sends traces, metrics, and structured runtime logs. Logs and
+traces can be correlated by `session_id`, which is excluded from metric labels.
+When the endpoint is unset, the gateway does not initialize the OTel SDK.
+
+- `voicepatch_commit_to_first_audio_ms` measures from utterance commit to
+  completion of the first PCM send for the next generation in that session.
+- `voicepatch_barge_in_stop_ms` measures from confirmed speech to completion
+  of the transport's playback break. Both histograms end at the transport.
+- `playback.break_sent` records a gateway stop. `playback.buffer_underrun`
+  records increases in the browser's underrun count. The local LLM backend's
+  `llm.generation` event reports model generation separately.
+
 Stop the environment:
 
 ```console

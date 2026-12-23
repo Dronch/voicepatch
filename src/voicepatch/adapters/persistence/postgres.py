@@ -92,6 +92,7 @@ class _Write:
 class _PendingWrite:
     write: _Write
     committed: asyncio.Future[bool]
+    enqueued_at_ns: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +178,7 @@ class PostgresPersistence:
         self._dsn = dsn
         self._mode = mode
         self._config = config if config is not None else PostgresPersistenceConfig()
+        self._clock = clock
         self._telemetry = TelemetryEmitter(telemetry, clock)
         self._queue: asyncio.Queue[_PendingWrite] = asyncio.Queue(self._config.queue_capacity)
         self._last_pending: dict[SessionId, asyncio.Future[bool]] = {}
@@ -289,7 +291,7 @@ class PostgresPersistence:
             self._report_loss((write.session_id,), "queue_full")
             return None
         committed = asyncio.get_running_loop().create_future()
-        self._queue.put_nowait(_PendingWrite(write, committed))
+        self._queue.put_nowait(_PendingWrite(write, committed, self._clock.monotonic_ns()))
         self._last_pending[write.session_id] = committed
         self._record_depth()
         return committed
@@ -305,7 +307,9 @@ class PostgresPersistence:
             self._telemetry.metric(
                 "voicepatch_persistence_flush_timeouts_total", MetricKind.COUNTER, 1
             )
-            self._telemetry.log("persistence.flush_timeout", LogLevel.WARNING)
+            self._telemetry.log(
+                "persistence.flush_timeout", LogLevel.WARNING, (("session_id", str(session_id)),)
+            )
             return False
 
     async def _run_worker(self, pool: _Pool) -> None:
@@ -315,10 +319,24 @@ class PostgresPersistence:
             while len(batch) < self._config.batch_size and not self._queue.empty():
                 batch.append(self._queue.get_nowait())
             self._record_depth()
+            started_at_ns = self._clock.monotonic_ns()
+            self._telemetry.metric(
+                "voicepatch_persistence_queue_latency_ms",
+                MetricKind.HISTOGRAM,
+                (started_at_ns - first.enqueued_at_ns) / 1_000_000,
+                unit="ms",
+            )
             reason: str | None = "shutdown"
             try:
                 reason = await self._persist_batch(pool, batch)
             finally:
+                self._telemetry.metric(
+                    "voicepatch_persistence_batch_duration_ms",
+                    MetricKind.HISTOGRAM,
+                    (self._clock.monotonic_ns() - started_at_ns) / 1_000_000,
+                    unit="ms",
+                    attributes=(("outcome", "confirmed" if reason is None else reason),),
+                )
                 self._complete(batch, reason)
 
     async def _persist_batch(self, pool: _Pool, batch: Sequence[_PendingWrite]) -> str | None:
@@ -370,8 +388,14 @@ class PostgresPersistence:
             len(sessions),
             attributes=attributes,
         )
-        self._telemetry.log("persistence.write_lost", LogLevel.WARNING, attributes)
-        for session_id in set(sessions):
+        affected = set(sessions)
+        session_attributes = (
+            (("session_id", str(next(iter(affected)))),) if len(affected) == 1 else ()
+        )
+        self._telemetry.log(
+            "persistence.write_lost", LogLevel.WARNING, attributes + session_attributes
+        )
+        for session_id in affected:
             lease = self._leases.get(session_id)
             if lease is not None:
                 lease.failed.set()

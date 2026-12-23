@@ -35,14 +35,16 @@ from voicepatch.contracts import (
     PlaybackBreakControl,
     PlaybackProgressControl,
     SampleFormat,
+    SessionId,
     SessionOutcome,
     WireAudioFormat,
 )
-from voicepatch.observability import NO_OP_TELEMETRY, SafeTelemetry
+from voicepatch.observability import NO_OP_TELEMETRY, TelemetryEmitter
 from voicepatch.ports import (
     AuthenticationRejected,
     Clock,
     IdentifierSource,
+    LogLevel,
     MetricKind,
     MetricRecord,
     SessionAuthenticator,
@@ -139,7 +141,9 @@ class _WebSocketMediaTransport:
         self._output_format = output_format
         self._config = config
         self._clock = clock
-        self._telemetry = SafeTelemetry(telemetry)
+        self._telemetry = TelemetryEmitter(telemetry, clock)
+        self._session_id: SessionId | None = None
+        self._last_underrun_count = 0
         self._incoming: asyncio.Queue[_InputItem] = asyncio.Queue(config.inbound_audio_capacity + 1)
         self._outgoing: asyncio.Queue[_OutboundAudio] = asyncio.Queue(
             config.outbound_audio_capacity
@@ -205,6 +209,7 @@ class _WebSocketMediaTransport:
                         capabilities=assignment.media_capabilities,
                     ).model_dump(mode="json")
                 )
+                self._session_id = assignment.context.session_id
                 self._accepted.set()
         except (WebSocketDisconnect, RuntimeError) as error:
             await self._terminate("disconnected", ErrorCode.UNAVAILABLE, None)
@@ -554,6 +559,17 @@ class _WebSocketMediaTransport:
         ):
             self._telemetry.record_metric(
                 MetricRecord(metric, MetricKind.HISTOGRAM, value, unit=unit)
+            )
+        new_underruns = progress.underrun_count - self._last_underrun_count
+        self._last_underrun_count = progress.underrun_count
+        if new_underruns > 0:
+            self._telemetry.metric(
+                "voicepatch_media_underruns_total", MetricKind.COUNTER, new_underruns
+            )
+            self._telemetry.log(
+                "playback.buffer_underrun",
+                LogLevel.INFO,
+                (("session_id", str(self._session_id)), ("count", new_underruns)),
             )
 
     def _record_queue_depth(self, direction: str, depth: int) -> None:

@@ -79,13 +79,19 @@ async def run() -> None:
     routing_scope = config.routing_scope
     speech = create_speech_providers(os.environ)
     clock = LocalClock()
+    endpoint = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+    otlp = None
+    if endpoint:
+        from voicepatch.adapters.observability.otlp import OtlpTelemetry  # noqa: PLC0415
+
+        otlp = OtlpTelemetry(endpoint, service_name=os.getenv("OTEL_SERVICE_NAME", "voicepatch"))
     dsn = os.getenv("VOICEPATCH_POSTGRES_DSN", "")
     default_mode = PersistenceMode.BEST_EFFORT if dsn else PersistenceMode.OFF
     mode = PersistenceMode(os.getenv("VOICEPATCH_PERSISTENCE_MODE", default_mode))
     persistence = (
         None
         if mode is PersistenceMode.OFF
-        else PostgresPersistence(dsn, mode, clock, telemetry=PersistenceLogTelemetry())
+        else PostgresPersistence(dsn, mode, clock, telemetry=otlp or PersistenceLogTelemetry())
     )
     process = create_standalone_process(
         config,
@@ -101,11 +107,11 @@ async def run() -> None:
             media_authenticator=ComposeSessionAuthenticator(routing_scope),
             backend_authenticator=ComposeBackendAuthenticator(routing_scope),
             backend_capabilities={"output.content.plain_text": True},
-            telemetry=NO_OP_TELEMETRY,
+            telemetry=otlp or NO_OP_TELEMETRY,
             persistence_admission=persistence if mode is PersistenceMode.REQUIRED else None,
         ),
         operational_http=True,
-        resources=() if persistence is None else (persistence,),
+        resources=tuple(resource for resource in (otlp, persistence) if resource is not None),
     )
     await process.run()
 
