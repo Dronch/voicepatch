@@ -113,6 +113,10 @@ class SileroVADProvider:
                     self._thread_count,
                 )
 
+    async def aclose(self) -> None:
+        async with self._startup_lock:
+            self._model = None
+
     async def open_session(
         self,
         context: SessionContext,

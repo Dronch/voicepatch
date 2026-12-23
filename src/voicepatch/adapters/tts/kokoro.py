@@ -145,6 +145,11 @@ class KokoroTTSProvider:
                 self._model = model
                 self._voice_ids = voice_ids
 
+    async def aclose(self) -> None:
+        async with self._startup_lock:
+            self._model = None
+            self._voice_ids = {}
+
     async def open_session(self, context: SessionContext) -> TTSSession:
         if self._model is None and self._lazy_initialization:
             await self.start()

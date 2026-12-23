@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from starlette.applications import Starlette
@@ -26,7 +27,7 @@ from .config import StandaloneConfig
 from .lifecycle import ProcessLifecycle
 from .media import MediaWebSocketCredentials, MediaWebSocketEndpoint
 from .operations import MetricsExporter, OperationalHttpAdapter
-from .supervisor import ProcessInitializer, StandaloneSupervisor
+from .supervisor import ProcessInitializer, ProcessResource, StandaloneSupervisor
 from .uvicorn import UvicornListener
 
 
@@ -64,6 +65,7 @@ def create_standalone_process(
     *,
     operational_http: bool = False,
     metrics_exporter: MetricsExporter | None = None,
+    resources: Sequence[ProcessResource] = (),
 ) -> StandaloneProcess:
     lifecycle = ProcessLifecycle(dependencies.telemetry)
     registry = SessionRegistry(
@@ -111,6 +113,7 @@ def create_standalone_process(
         backend=backend,
         media=media,
         operational=operational,
+        accepting_sessions=lambda: lifecycle.is_ready,
     )
     listener = UvicornListener(
         app,
@@ -137,7 +140,8 @@ def create_standalone_process(
                 dependencies.tts_provider,
             )
             if isinstance(provider, ProcessInitializer)
-        ),
+        )
+        + tuple(resources),
     )
     return StandaloneProcess(app, lifecycle, registry, supervisor)
 

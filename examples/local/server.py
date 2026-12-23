@@ -2,7 +2,6 @@ import asyncio
 import logging
 import os
 import time
-from contextlib import AsyncExitStack
 from uuid import UUID, uuid4
 
 from examples.local.speech import create_speech_providers
@@ -83,32 +82,32 @@ async def run() -> None:
     dsn = os.getenv("VOICEPATCH_POSTGRES_DSN", "")
     default_mode = PersistenceMode.BEST_EFFORT if dsn else PersistenceMode.OFF
     mode = PersistenceMode(os.getenv("VOICEPATCH_PERSISTENCE_MODE", default_mode))
-    async with AsyncExitStack() as stack:
-        persistence = None
-        if mode is not PersistenceMode.OFF:
-            persistence = PostgresPersistence(dsn, mode, clock, telemetry=PersistenceLogTelemetry())
-            stack.push_async_callback(persistence.aclose)
-            await persistence.start()
-        process = create_standalone_process(
-            config,
-            StandaloneDependencies(
-                vad_provider=speech.vad,
-                stt_provider=speech.stt,
-                tts_provider=speech.tts,
-                ledger_store=persistence if persistence is not None else InMemoryLedgerStore(),
-                event_journal=persistence if persistence is not None else NoOpEventJournal(),
-                clock=clock,
-                identifiers=LocalIdentifiers(),
-                attachment_authorizer=RoutingScopeAuthorizer(),
-                media_authenticator=ComposeSessionAuthenticator(routing_scope),
-                backend_authenticator=ComposeBackendAuthenticator(routing_scope),
-                backend_capabilities={"output.content.plain_text": True},
-                telemetry=NO_OP_TELEMETRY,
-                persistence_admission=persistence if mode is PersistenceMode.REQUIRED else None,
-            ),
-            operational_http=True,
-        )
-        await process.run()
+    persistence = (
+        None
+        if mode is PersistenceMode.OFF
+        else PostgresPersistence(dsn, mode, clock, telemetry=PersistenceLogTelemetry())
+    )
+    process = create_standalone_process(
+        config,
+        StandaloneDependencies(
+            vad_provider=speech.vad,
+            stt_provider=speech.stt,
+            tts_provider=speech.tts,
+            ledger_store=persistence if persistence is not None else InMemoryLedgerStore(),
+            event_journal=persistence if persistence is not None else NoOpEventJournal(),
+            clock=clock,
+            identifiers=LocalIdentifiers(),
+            attachment_authorizer=RoutingScopeAuthorizer(),
+            media_authenticator=ComposeSessionAuthenticator(routing_scope),
+            backend_authenticator=ComposeBackendAuthenticator(routing_scope),
+            backend_capabilities={"output.content.plain_text": True},
+            telemetry=NO_OP_TELEMETRY,
+            persistence_admission=persistence if mode is PersistenceMode.REQUIRED else None,
+        ),
+        operational_http=True,
+        resources=() if persistence is None else (persistence,),
+    )
+    await process.run()
 
 
 if __name__ == "__main__":

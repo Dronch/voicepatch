@@ -127,6 +127,10 @@ class SherpaSTTProvider:
             if self._recognizer is None:
                 self._recognizer = await self._inference.run(self._load_recognizer)
 
+    async def aclose(self) -> None:
+        async with self._startup_lock:
+            self._recognizer = None
+
     async def open_session(
         self,
         context: SessionContext,

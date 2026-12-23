@@ -1,15 +1,33 @@
+import asyncio
+import json
+import os
+import signal
+import socket
+import sys
+from contextlib import AsyncExitStack
+from dataclasses import replace
+
+import httpx
 import pytest
+from benchmarks.llm.media_smoke import _connect
+from examples.backends.external.wire import BackendWireState, decode_message
 from pydantic import ValidationError
 from starlette.routing import Route, WebSocketRoute
+from websockets.asyncio.client import ClientConnection, connect
+from websockets.exceptions import InvalidStatus
 
 from voicepatch.adapters.auth import RoutingScopeAuthorizer
 from voicepatch.contracts import (
     BackendAuthentication,
     BackendPrincipal,
+    JournalRecord,
     RoutingScopeId,
     SessionAuthentication,
+    SessionId,
     SessionPrincipal,
+    SessionStartedEvent,
 )
+from voicepatch.runtime.timing import SystemClock
 from voicepatch.server import (
     StandaloneConfig,
     StandaloneDependencies,
@@ -112,25 +130,26 @@ def test_standalone_config_rejects_missing_or_invalid_env_before_bind() -> None:
         StandaloneConfig.from_env(invalid)
 
 
+def _dependencies() -> StandaloneDependencies:
+    return StandaloneDependencies(
+        vad_provider=FakeVADProvider(),
+        stt_provider=FakeSTTProvider(),
+        tts_provider=FakeTTSProvider(),
+        ledger_store=InMemoryLedgerStore(),
+        event_journal=RecordingEventJournal(),
+        clock=ManualClock(),
+        identifiers=DeterministicIdentifierSource(),
+        attachment_authorizer=RoutingScopeAuthorizer(),
+        media_authenticator=_MediaAuthenticator(),
+        backend_authenticator=_BackendAuthenticator(),
+        backend_capabilities={"output.content.plain_text": True},
+        telemetry=TelemetryRecorder(),
+    )
+
+
 def test_standalone_composition_has_no_implicit_operational_routes() -> None:
     config = StandaloneConfig.from_env(_environment())
-    process = create_standalone_process(
-        config,
-        StandaloneDependencies(
-            vad_provider=FakeVADProvider(),
-            stt_provider=FakeSTTProvider(),
-            tts_provider=FakeTTSProvider(),
-            ledger_store=InMemoryLedgerStore(),
-            event_journal=RecordingEventJournal(),
-            clock=ManualClock(),
-            identifiers=DeterministicIdentifierSource(),
-            attachment_authorizer=RoutingScopeAuthorizer(),
-            media_authenticator=_MediaAuthenticator(),
-            backend_authenticator=_BackendAuthenticator(),
-            backend_capabilities={"output.content.plain_text": True},
-            telemetry=TelemetryRecorder(),
-        ),
-    )
+    process = create_standalone_process(config, _dependencies())
 
     websocket_paths = {
         route.path for route in process.app.routes if isinstance(route, WebSocketRoute)
@@ -139,3 +158,131 @@ def test_standalone_composition_has_no_implicit_operational_routes() -> None:
 
     assert websocket_paths == {"/v1/media", "/v1/sessions"}
     assert not http_paths
+
+
+class _DrainJournal(RecordingEventJournal):
+    def __init__(self) -> None:
+        super().__init__()
+        self.started_sessions: list[SessionId] = []
+
+    async def start(self) -> None:
+        pass
+
+    async def append(self, event: JournalRecord) -> None:
+        if isinstance(event, SessionStartedEvent):
+            self.started_sessions.append(event.session_id)
+        await super().append(event)
+
+    async def flush(self, session_id: SessionId) -> None:
+        if session_id == self.started_sessions[0]:
+            await super().flush(session_id)
+            print("ordinary session flushed", flush=True)
+            return
+        try:
+            await asyncio.Future[None]()
+        finally:
+            print("stalled flush cancelled", flush=True)
+
+    async def aclose(self) -> None:
+        await super().aclose()
+        print("journal closed", flush=True)
+
+
+async def _serve_sigterm_fixture() -> None:
+    journal = _DrainJournal()
+    process = create_standalone_process(
+        StandaloneConfig.from_env(),
+        replace(_dependencies(), clock=SystemClock(), event_journal=journal),
+        operational_http=True,
+        resources=(journal,),
+    )
+    await process.run()
+
+
+async def _wait_for_readiness(client: httpx.AsyncClient, code: int) -> None:
+    async with asyncio.timeout(5):
+        while True:
+            try:
+                if (await client.get("/readyz")).status_code == code:
+                    return
+            except httpx.ConnectError:
+                pass
+            await asyncio.sleep(0.02)
+
+
+async def _wait_for_session(backend: ClientConnection, wire: BackendWireState) -> None:
+    async for raw in backend:
+        message = decode_message(raw)
+        if "protocol_version" in message:
+            wire.accept_handshake(message)
+            continue
+        accepted = wire.accept_envelope(message)
+        await backend.send(json.dumps(accepted.acknowledgement))
+        if accepted.payload["type"] == "session.started":
+            return
+    raise AssertionError("backend disconnected before session.started")
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX SIGTERM")
+async def test_sigterm_keeps_probes_online_and_bounds_session_cleanup() -> None:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    ws = f"ws://127.0.0.1:{port}"
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import runpy, sys; runpy.run_path(sys.argv[1], run_name='__main__')",
+        __file__,
+        env={
+            **os.environ,
+            **_environment(),
+            "VOICEPATCH_LISTENER_PORT": str(port),
+            "VOICEPATCH_PROCESS_SHUTDOWN_TIMEOUT_MS": "1600",
+            "VOICEPATCH_SESSION_SHUTDOWN_TIMEOUT_MS": "10000",
+        },
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    try:
+        async with (
+            asyncio.timeout(10),
+            httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client,
+            AsyncExitStack() as websocket_stack,
+        ):
+            await _wait_for_readiness(client, 200)
+            for _ in range(2):
+                backend = await websocket_stack.enter_async_context(connect(ws + "/v1/sessions"))
+                media = await websocket_stack.enter_async_context(connect(ws + "/v1/media"))
+                wire = BackendWireState()
+                await backend.send(json.dumps(wire.handshake_request()))
+                await _connect(media)
+                await media.send(json.dumps({"protocol_version": 1, "type": "media.start"}))
+                await _wait_for_session(backend, wire)
+
+            started = asyncio.get_running_loop().time()
+            process.send_signal(signal.SIGTERM)
+            await _wait_for_readiness(client, 503)
+            live = await client.get("/livez")
+            for endpoint in ("/v1/media", "/v1/sessions"):
+                with pytest.raises(InvalidStatus) as rejected:
+                    async with connect(ws + endpoint):
+                        pytest.fail("WebSocket admitted during drain")
+                assert rejected.value.response.status_code == 503
+            output, _ = await asyncio.wait_for(process.communicate(), timeout=3)
+            elapsed = asyncio.get_running_loop().time() - started
+
+        assert live.status_code == 200
+        assert process.returncode == 0, output.decode()
+        assert 1.0 <= elapsed < 2.5
+        assert output.index(b"ordinary session flushed") < output.index(b"journal closed")
+        assert output.index(b"stalled flush cancelled") < output.index(b"journal closed")
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.communicate()
+
+
+if __name__ == "__main__":
+    asyncio.run(_serve_sigterm_fixture())

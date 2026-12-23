@@ -72,8 +72,11 @@ pooled connection, a 500 ms budget per attempt, and one retry. Flush waits up
 to 1,500 ms. Close gives the queue up to half of its 2,000 ms budget and uses
 the remaining time for pool teardown. Set alternate bounds with
 `PostgresPersistenceConfig` at composition. In required mode pass the writer
-as `StandaloneDependencies.persistence_admission`. The host owns start and
-close of the shared writer.
+as `StandaloneDependencies.persistence_admission`. Pass the writer as a managed
+resource to `create_standalone_process(..., resources=(writer,))` to include
+startup and close in the supervisor lifecycle. The local example uses this
+path. On SIGTERM, session flush and shared writer shutdown use the same
+process deadline, which can cut the writer's local timeout short.
 
 For the opt-in Python integration smoke, migrate a dedicated test database
 and set `VOICEPATCH_TEST_POSTGRES_DSN`, then run:

@@ -26,6 +26,7 @@ from .standalone import (
 from .supervisor import (
     ProcessInitializer,
     ProcessListener,
+    ProcessResource,
     SessionSupervisor,
     StandaloneSupervisor,
 )
@@ -46,6 +47,7 @@ __all__ = (
     "ProcessLifecycle",
     "ProcessListener",
     "ProcessPhase",
+    "ProcessResource",
     "RoutingScopeSelector",
     "SessionSupervisor",
     "StandaloneConfig",

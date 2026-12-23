@@ -56,18 +56,32 @@ class _Sessions:
 
 
 class _Initializer:
-    def __init__(self, *, startup_error: Exception | None = None) -> None:
+    def __init__(
+        self, *, startup_error: Exception | None = None, block_close: bool = False
+    ) -> None:
         self._startup_error = startup_error
+        self._block_close = block_close
         self.started = asyncio.Event()
         self.release = asyncio.Event()
+        self.closing = asyncio.Event()
+        self.start_exited = asyncio.Event()
         self.start_count = 0
 
     async def start(self) -> None:
         self.start_count += 1
         self.started.set()
-        if self._startup_error is not None:
-            raise self._startup_error
-        await self.release.wait()
+        try:
+            if self._startup_error is not None:
+                raise self._startup_error
+            await self.release.wait()
+        finally:
+            self.start_exited.set()
+
+    async def aclose(self) -> None:
+        assert self.start_exited.is_set()
+        self.closing.set()
+        if self._block_close:
+            await asyncio.Future[None]()
 
 
 async def _wait_for_phase(lifecycle: ProcessLifecycle, phase: ProcessPhase) -> None:
@@ -156,7 +170,7 @@ async def test_supervisor_forces_cleanup_after_shared_deadline() -> None:
             break
         await asyncio.sleep(0)
 
-    clock.advance_ns(100_000_000)
+    clock.advance_ns(75_000_000)
     await running
 
     assert lifecycle.phase is ProcessPhase.STOPPED
@@ -193,6 +207,7 @@ async def test_supervisor_stays_failed_when_initializer_fails() -> None:
     lifecycle = ProcessLifecycle()
     sessions = _Sessions()
     listener = _Listener()
+    warming = _Initializer()
     initializer = _Initializer(startup_error=RuntimeError("model load failed"))
     supervisor = StandaloneSupervisor(
         lifecycle,
@@ -200,7 +215,7 @@ async def test_supervisor_stays_failed_when_initializer_fails() -> None:
         (listener,),
         ManualClock(),
         1_000,
-        initializers=(initializer,),
+        initializers=(warming, initializer),
     )
 
     with pytest.raises(ExceptionGroup):
@@ -210,3 +225,44 @@ async def test_supervisor_stays_failed_when_initializer_fails() -> None:
     assert not lifecycle.is_ready
     assert sessions.close_count == 1
     assert listener.close_count == 1
+    assert warming.closing.is_set()
+    assert initializer.closing.is_set()
+
+
+@pytest.mark.asyncio
+async def test_supervisor_worker_close_shares_the_process_deadline() -> None:
+    clock = ManualClock()
+    telemetry = TelemetryRecorder()
+    lifecycle = ProcessLifecycle(telemetry)
+    listener = _Listener()
+    worker = _Initializer(block_close=True)
+    worker.release.set()
+    supervisor = StandaloneSupervisor(
+        lifecycle,
+        _Sessions(block_drain=True),
+        (listener,),
+        clock,
+        100,
+        telemetry,
+        initializers=(worker,),
+    )
+    running = asyncio.create_task(supervisor.run())
+    await _wait_for_phase(lifecycle, ProcessPhase.READY)
+
+    supervisor.request_shutdown()
+    await _wait_for_phase(lifecycle, ProcessPhase.DRAINING)
+    clock.advance_ns(75_000_000)
+    await worker.closing.wait()
+    clock.advance_ns(25_000_000)
+    await running
+
+    assert lifecycle.phase is ProcessPhase.STOPPED
+    assert clock.monotonic_ns() == 100_000_000
+    assert (
+        sum(
+            metric.value
+            for metric in telemetry.metrics
+            if metric.name == "voicepatch_process_forced_shutdowns_total"
+        )
+        == 1
+    )
