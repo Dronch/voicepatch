@@ -12,6 +12,7 @@ from voicepatch.ports import (
     EventJournal,
     IdentifierSource,
     LedgerStore,
+    PersistenceAdmission,
     SessionAuthenticator,
     STTProvider,
     Telemetry,
@@ -43,6 +44,7 @@ class StandaloneDependencies:
     backend_authenticator: BackendAuthenticator[WebSocketCredentials]
     backend_capabilities: CapabilityMap
     telemetry: Telemetry
+    persistence_admission: PersistenceAdmission | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +78,7 @@ def create_standalone_process(
             identifiers=dependencies.identifiers,
             attachment_authorizer=dependencies.attachment_authorizer,
             telemetry=dependencies.telemetry,
+            persistence_admission=dependencies.persistence_admission,
         ),
     )
     backend = BackendWebSocketEndpoint(

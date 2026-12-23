@@ -1,5 +1,8 @@
 import asyncio
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
+from uuid import uuid4
 
 import pytest
 
@@ -14,15 +17,25 @@ from voicepatch import (
     STTInputMode,
 )
 from voicepatch.adapters.auth import RoutingScopeAuthorizer
+from voicepatch.adapters.persistence.postgres import (
+    PersistenceMode,
+    PostgresPersistence,
+    PostgresPersistenceConfig,
+)
 from voicepatch.contracts import (
     AudioFormat,
     BackendAttachmentRequest,
     BackendAuthentication,
     BackendPrincipal,
     ErrorCode,
+    EventId,
     RoutingScopeId,
     SessionAuthentication,
+    SessionClosedEvent,
+    SessionId,
+    SessionOutcome,
     SessionPrincipal,
+    SessionStartedEvent,
 )
 from voicepatch.ports import BackendAttachmentAuthorizer
 from voicepatch.testing import (
@@ -38,6 +51,7 @@ from voicepatch.testing import (
     InMemoryLedgerStore,
     ManualClock,
     RecordingEventJournal,
+    TelemetryRecorder,
 )
 
 SCOPE = RoutingScopeId("tenant-1")
@@ -78,6 +92,8 @@ def _registry(
     *,
     pending_capacity: int = 2,
     authorizer: BackendAttachmentAuthorizer | None = None,
+    persistence: PostgresPersistence | None = None,
+    required: bool = False,
 ) -> SessionRegistry:
     return SessionRegistry(
         SessionRegistryConfig(
@@ -90,11 +106,12 @@ def _registry(
             vad_provider=FakeVADProvider(),
             stt_provider=FakeSTTProvider(),
             tts_provider=FakeTTSProvider(),
-            ledger_store=InMemoryLedgerStore(),
-            event_journal=RecordingEventJournal(),
+            ledger_store=persistence if persistence is not None else InMemoryLedgerStore(),
+            event_journal=persistence if persistence is not None else RecordingEventJournal(),
             clock=clock,
             identifiers=DeterministicIdentifierSource(),
             attachment_authorizer=authorizer or RoutingScopeAuthorizer(),
+            persistence_admission=persistence if required else None,
         ),
     )
 
@@ -126,6 +143,143 @@ def _pair() -> _AdmissionPair:
         transport=transport,
         connection=connection,
     )
+
+
+class _FaultablePool:
+    unavailable = False
+    gate: AsyncGate | None = None
+
+    async def open(self) -> None:
+        pass
+
+    async def close(self, seconds: float) -> None:
+        pass
+
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator["_FaultablePool"]:
+        if self.unavailable:
+            raise OSError("database unavailable")
+        if self.gate is not None:
+            await self.gate.wait()
+        yield self
+
+    def pipeline(self) -> nullcontext[None]:
+        return nullcontext(None)
+
+    async def execute(self, query: str, params: Sequence[object]) -> None:
+        pass
+
+
+@pytest.mark.asyncio
+async def test_postgres_queue_drops_excess_writes_while_database_is_stalled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pool = _FaultablePool()
+    gate = AsyncGate()
+    pool.gate = gate
+    monkeypatch.setattr(PostgresPersistence, "_create_pool", lambda _: pool)
+    telemetry = TelemetryRecorder()
+    store = PostgresPersistence(
+        "unused",
+        PersistenceMode.BEST_EFFORT,
+        ManualClock(),
+        config=PostgresPersistenceConfig(queue_capacity=1),
+        telemetry=telemetry,
+    )
+    session_id = SessionId(uuid4())
+    records = [
+        SessionStartedEvent(session_id=session_id, event_id=EventId(uuid4()), occurred_at_ns=0)
+        for _ in range(3)
+    ]
+    await store.start()
+    try:
+        await store.append(records[0])
+        await gate.wait_until_entered()
+        await store.append(records[1])
+        await store.append(records[2])
+        gate.release()
+        await store.flush(session_id)
+
+        assert [
+            (metric.value, dict(metric.attributes)["reason"])
+            for metric in telemetry.metrics
+            if metric.name == "voicepatch_persistence_writes_lost_total"
+        ] == [(1, "queue_full")]
+        assert (
+            sum(
+                metric.value
+                for metric in telemetry.metrics
+                if metric.name == "voicepatch_persistence_writes_confirmed_total"
+            )
+            == 2
+        )
+    finally:
+        gate.release()
+        await store.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("required", [False, True])
+async def test_registry_applies_durability_policy_when_database_fails(
+    monkeypatch: pytest.MonkeyPatch, required: bool
+) -> None:
+    pool = _FaultablePool()
+    monkeypatch.setattr(PostgresPersistence, "_create_pool", lambda _: pool)
+    clock = ManualClock()
+    telemetry = TelemetryRecorder()
+    store = PostgresPersistence(
+        "unused",
+        PersistenceMode.REQUIRED if required else PersistenceMode.BEST_EFFORT,
+        clock,
+        config=PostgresPersistenceConfig(retry_limit=0),
+        telemetry=telemetry,
+    )
+    registry = _registry(clock, persistence=store, required=required)
+    pair = _pair()
+    await store.start()
+    try:
+        assignment, _ = await asyncio.gather(
+            registry.admit_media(pair.media), registry.admit_backend(pair.backend)
+        )
+        await assignment.runtime.wait_started()
+        await store.flush(assignment.context.session_id)
+        pool.unavailable = True
+
+        await store.append(
+            SessionStartedEvent(
+                session_id=assignment.context.session_id,
+                event_id=EventId(uuid4()),
+                occurred_at_ns=0,
+            )
+        )
+        if not required:
+            await store.flush(assignment.context.session_id)
+            assert assignment.runtime.running
+            await assignment.runtime.request_shutdown()
+        await asyncio.wait_for(registry.wait_drained(), timeout=2)
+
+        closed = pair.connection.sessions[0].sent_events[-1]
+        assert isinstance(closed, SessionClosedEvent)
+        assert closed.outcome is (SessionOutcome.FAILED if required else SessionOutcome.COMPLETED)
+        assert any(
+            metric.name == "voicepatch_persistence_writes_lost_total"
+            for metric in telemetry.metrics
+        )
+        if required:
+            assert closed.error is not None and closed.error.code is ErrorCode.UNAVAILABLE
+            next_pair = _pair()
+            rejected = await asyncio.gather(
+                registry.admit_media(next_pair.media),
+                registry.admit_backend(next_pair.backend),
+                return_exceptions=True,
+            )
+            assert all(
+                isinstance(error, AdmissionRejected) and error.code is ErrorCode.UNAVAILABLE
+                for error in rejected
+            )
+    finally:
+        await registry.aclose()
+        await store.aclose()
 
 
 @pytest.mark.asyncio

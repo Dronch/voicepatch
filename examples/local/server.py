@@ -1,11 +1,14 @@
 import asyncio
+import logging
 import os
 import time
+from contextlib import AsyncExitStack
 from uuid import UUID, uuid4
 
 from examples.local.speech import create_speech_providers
 
 from voicepatch.adapters.auth import RoutingScopeAuthorizer
+from voicepatch.adapters.persistence.postgres import PersistenceMode, PostgresPersistence
 from voicepatch.contracts import (
     BackendAuthentication,
     BackendPrincipal,
@@ -13,7 +16,8 @@ from voicepatch.contracts import (
     SessionAuthentication,
     SessionPrincipal,
 )
-from voicepatch.observability import NO_OP_TELEMETRY
+from voicepatch.observability import NO_OP_TELEMETRY, NoOpTelemetry
+from voicepatch.ports import StructuredLogRecord
 from voicepatch.server import (
     StandaloneConfig,
     StandaloneDependencies,
@@ -61,29 +65,50 @@ class ComposeBackendAuthenticator:
         )
 
 
+class PersistenceLogTelemetry(NoOpTelemetry):
+    def record_log(self, record: StructuredLogRecord) -> None:
+        logging.getLogger(__name__).log(
+            logging.getLevelNamesMapping()[record.level.value.upper()],
+            "%s %s",
+            record.event,
+            dict(record.attributes),
+        )
+
+
 async def run() -> None:
     config = StandaloneConfig.from_env()
     routing_scope = config.routing_scope
     speech = create_speech_providers(os.environ)
-    process = create_standalone_process(
-        config,
-        StandaloneDependencies(
-            vad_provider=speech.vad,
-            stt_provider=speech.stt,
-            tts_provider=speech.tts,
-            ledger_store=InMemoryLedgerStore(),
-            event_journal=NoOpEventJournal(),
-            clock=LocalClock(),
-            identifiers=LocalIdentifiers(),
-            attachment_authorizer=RoutingScopeAuthorizer(),
-            media_authenticator=ComposeSessionAuthenticator(routing_scope),
-            backend_authenticator=ComposeBackendAuthenticator(routing_scope),
-            backend_capabilities={"output.content.plain_text": True},
-            telemetry=NO_OP_TELEMETRY,
-        ),
-        operational_http=True,
-    )
-    await process.run()
+    clock = LocalClock()
+    dsn = os.getenv("VOICEPATCH_POSTGRES_DSN", "")
+    default_mode = PersistenceMode.BEST_EFFORT if dsn else PersistenceMode.OFF
+    mode = PersistenceMode(os.getenv("VOICEPATCH_PERSISTENCE_MODE", default_mode))
+    async with AsyncExitStack() as stack:
+        persistence = None
+        if mode is not PersistenceMode.OFF:
+            persistence = PostgresPersistence(dsn, mode, clock, telemetry=PersistenceLogTelemetry())
+            stack.push_async_callback(persistence.aclose)
+            await persistence.start()
+        process = create_standalone_process(
+            config,
+            StandaloneDependencies(
+                vad_provider=speech.vad,
+                stt_provider=speech.stt,
+                tts_provider=speech.tts,
+                ledger_store=persistence if persistence is not None else InMemoryLedgerStore(),
+                event_journal=persistence if persistence is not None else NoOpEventJournal(),
+                clock=clock,
+                identifiers=LocalIdentifiers(),
+                attachment_authorizer=RoutingScopeAuthorizer(),
+                media_authenticator=ComposeSessionAuthenticator(routing_scope),
+                backend_authenticator=ComposeBackendAuthenticator(routing_scope),
+                backend_capabilities={"output.content.plain_text": True},
+                telemetry=NO_OP_TELEMETRY,
+                persistence_admission=persistence if mode is PersistenceMode.REQUIRED else None,
+            ),
+            operational_http=True,
+        )
+        await process.run()
 
 
 if __name__ == "__main__":

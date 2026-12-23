@@ -44,5 +44,40 @@ distinct even when they share a message ID. A ledger append receives a new
 appends can have identical timestamps, stage and sample counts.
 
 This migration is an explicit deployment step. Running it adds no Python
-dependency; the runtime writer and its database credentials are configured
-separately. There is no scheduled deletion.
+dependency. There is no scheduled deletion.
+
+## Runtime persistence
+
+Install the `postgres` extra in the host that runs VoicePatch. The standalone
+example reads `VOICEPATCH_POSTGRES_DSN` and `VOICEPATCH_PERSISTENCE_MODE` from
+the host environment. It uses `best_effort` when a DSN is supplied and `off`
+otherwise.
+
+| Mode | Behavior |
+| --- | --- |
+| `off` | Keeps the local stores and opens no database connection. |
+| `best_effort` | Admits sessions independently of the database. Queue overflow and failed writes are reported while the session continues. |
+| `required` | Confirms a session row before admission. A failed or dropped write fails its active session. Successful session closure waits for durable writes. |
+
+`PostgresPersistence` implements both journal and ledger ports with one FIFO
+worker. Pass the same store for both so their writes have a stable order.
+`append` enqueues projected metadata without awaiting database I/O. `flush`
+waits for writes already enqueued for the session. A transaction retries
+transient failures using the same record IDs. A failed batch is not partly
+committed. A timed-out confirmation is reported as unconfirmed even if a
+server commit completes after the caller times out.
+
+The default bounds are 1,024 queued writes, 64 writes per in-flight batch, one
+pooled connection, a 500 ms budget per attempt, and one retry. Flush waits up
+to 1,500 ms. Close gives the queue up to half of its 2,000 ms budget and uses
+the remaining time for pool teardown. Set alternate bounds with
+`PostgresPersistenceConfig` at composition. In required mode pass the writer
+as `StandaloneDependencies.persistence_admission`. The host owns start and
+close of the shared writer.
+
+For the opt-in Python integration smoke, migrate a dedicated test database
+and set `VOICEPATCH_TEST_POSTGRES_DSN`, then run:
+
+```sh
+uv run --extra postgres pytest tests/integration/test_postgres_persistence.py
+```

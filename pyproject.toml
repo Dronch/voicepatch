@@ -46,6 +46,9 @@ tts-sherpa = [
 otel = [
     "opentelemetry-api>=1.46.1,<2",
 ]
+postgres = [
+    "psycopg[binary,pool]>=3.3.11,<4",
+]
 local-speech = [
     "numpy>=1.26,<3",
     "samplerate>=0.2.4,<0.3",

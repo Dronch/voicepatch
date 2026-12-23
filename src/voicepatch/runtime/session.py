@@ -42,6 +42,8 @@ from voicepatch.ports import (
     LogLevel,
     MediaTransport,
     MetricKind,
+    PersistenceLease,
+    PersistenceUnavailable,
     STTProvider,
     STTSession,
     Telemetry,
@@ -104,7 +106,7 @@ from .reducer import (
     reduce_session,
 )
 from .state import OutputPhase, SessionLifecycle, SessionState, UserSpeechPhase
-from .timing import Deadline, run_with_deadline
+from .timing import Deadline, DeadlineExceeded, run_with_deadline
 from .transcripts import TranscriptAssembler, TranscriptBufferFull
 
 
@@ -120,6 +122,7 @@ class SessionRuntimeDependencies:
     clock: Clock
     identifiers: IdentifierSource
     telemetry: Telemetry = NO_OP_TELEMETRY
+    persistence: PersistenceLease | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,18 +328,21 @@ class SessionRuntime:
         self._telemetry.log("session.run_started", LogLevel.INFO)
         stack = AsyncExitStack()
         await stack.__aenter__()
+        session_tasks_completed = False
         try:
             stack.push_async_callback(self._dependencies.transport.aclose)
             self._handles = await self._open_handles(stack)
-            stack.push_async_callback(
-                self._dependencies.ledger_store.flush,
-                self._context.session_id,
-            )
-            stack.push_async_callback(
-                self._dependencies.event_journal.flush,
-                self._context.session_id,
-            )
+            if self._dependencies.persistence is None:
+                stack.push_async_callback(
+                    self._dependencies.ledger_store.flush,
+                    self._context.session_id,
+                )
+                stack.push_async_callback(
+                    self._dependencies.event_journal.flush,
+                    self._context.session_id,
+                )
             await self._run_session_tasks()
+            session_tasks_completed = True
             return self._state
         finally:
             try:
@@ -352,12 +358,13 @@ class SessionRuntime:
                 ended_at_ns = self._dependencies.clock.monotonic_ns()
                 outcome = (
                     self._state.terminal_outcome.value
-                    if self._state.terminal_outcome is not None
+                    if session_tasks_completed and self._state.terminal_outcome is not None
                     else "failed"
                 )
                 status = (
                     TraceStatus.OK
-                    if self._state.terminal_outcome is not SessionOutcome.FAILED
+                    if session_tasks_completed
+                    and self._state.terminal_outcome is not SessionOutcome.FAILED
                     and self._state.lifecycle is SessionLifecycle.TERMINATED
                     else TraceStatus.ERROR
                 )
@@ -504,6 +511,15 @@ class SessionRuntime:
                     self._draining.wait(),
                     name=f"voicepatch:{self._context.session_id}:draining",
                 )
+                persistence = self._dependencies.persistence
+                persistence_monitor = (
+                    task_group.create_task(
+                        self._watch_persistence(persistence),
+                        name=f"voicepatch:{self._context.session_id}:persistence",
+                    )
+                    if persistence is not None
+                    else None
+                )
                 await asyncio.wait(
                     (control, draining),
                     return_when=asyncio.FIRST_COMPLETED,
@@ -533,6 +549,8 @@ class SessionRuntime:
                 playback_worker.cancel()
                 await _cancel_and_wait(generation_worker)
                 await _cancel_and_wait(playback_worker)
+                if persistence_monitor is not None:
+                    await _cancel_and_wait(persistence_monitor)
         except* Exception as errors:
             raise SessionRuntimeError("session task failed") from errors
 
@@ -588,6 +606,21 @@ class SessionRuntime:
 
     async def _report_generation_termination(self, event: GenerationTerminated) -> None:
         await self._put_control(event)
+
+    async def _watch_persistence(self, persistence: PersistenceLease) -> None:
+        await persistence.wait_failed()
+        await self._put_control(
+            _ShutdownRequested(SessionTerminated(SessionOutcome.FAILED, self._persistence_error()))
+        )
+
+    def _persistence_error(self) -> ErrorInfo:
+        return ErrorInfo(
+            error_id=ErrorId(self._dependencies.identifiers.next_uuid()),
+            code=ErrorCode.UNAVAILABLE,
+            message="required persistence is unavailable",
+            scope=ErrorScope.SESSION,
+            retryable=False,
+        )
 
     async def _run_control_actor(self) -> None:
         self._apply(BackendConnected())
@@ -651,7 +684,11 @@ class SessionRuntime:
             self._maybe_terminate()
 
     def _start_shutdown(self, termination: SessionTerminated) -> None:
-        self._pending_shutdown = termination
+        if (
+            self._pending_shutdown is None
+            or self._pending_shutdown.outcome is not SessionOutcome.FAILED
+        ):
+            self._pending_shutdown = termination
         if self._state.lifecycle is SessionLifecycle.ACTIVE:
             self._apply(SessionDrainRequested())
             self._draining.set()
@@ -695,7 +732,13 @@ class SessionRuntime:
             if isinstance(effect, _StopEffects):
                 return
             try:
-                await self._run_operation(self._execute_effect(effect))
+                if (
+                    isinstance(effect, EmitSessionClosed)
+                    and self._dependencies.persistence is not None
+                ):
+                    await self._execute_effect(effect)
+                else:
+                    await self._run_operation(self._execute_effect(effect))
             except Exception as error:
                 await self._put_control(_EffectFailed(effect, error))
             else:
@@ -836,9 +879,34 @@ class SessionRuntime:
             raise SessionEffectError(f"unsupported session effect: {type(effect).__name__}")
         if not should_emit_backend_event(event.type, self._subscriptions):
             return
+        if isinstance(event, SessionClosedEvent) and self._dependencies.persistence is not None:
+            await self._close_with_required_persistence(event, handles.backend)
+            return
         if self._backend_available:
             await handles.backend.send_event(event)
         await self._dependencies.event_journal.append(event)
+
+    async def _close_with_required_persistence(
+        self, event: SessionClosedEvent, backend: BackendSession
+    ) -> None:
+        unavailable = False
+        try:
+            await self._run_operation(self._persist_session_close(event))
+        except (PersistenceUnavailable, DeadlineExceeded):
+            unavailable = True
+            if event.outcome is not SessionOutcome.FAILED:
+                event = event.model_copy(
+                    update={"outcome": SessionOutcome.FAILED, "error": self._persistence_error()}
+                )
+        if self._backend_available:
+            await self._run_operation(backend.send_event(event))
+        if unavailable and self._state.terminal_outcome is not SessionOutcome.FAILED:
+            raise PersistenceUnavailable("required persistence failed during session close")
+
+    async def _persist_session_close(self, event: SessionClosedEvent) -> None:
+        await self._dependencies.event_journal.append(event)
+        await self._dependencies.ledger_store.flush(event.session_id)
+        await self._dependencies.event_journal.flush(event.session_id)
 
     def _apply_turn_event(self, event: TurnEvent) -> None:
         if (

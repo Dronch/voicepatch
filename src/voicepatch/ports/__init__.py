@@ -8,7 +8,13 @@ from .backend import BackendConnection, BackendProvider, BackendSession
 from .clock import Clock
 from .identifiers import IdentifierSource
 from .media import CallControl, MediaTransport
-from .persistence import EventJournal, LedgerStore
+from .persistence import (
+    EventJournal,
+    LedgerStore,
+    PersistenceAdmission,
+    PersistenceLease,
+    PersistenceUnavailable,
+)
 from .resampling import AudioResampler, AudioResamplerFactory
 from .stt import STTProvider, STTSession
 from .telemetry import (
@@ -43,6 +49,9 @@ __all__ = (
     "MediaTransport",
     "MetricKind",
     "MetricRecord",
+    "PersistenceAdmission",
+    "PersistenceLease",
+    "PersistenceUnavailable",
     "STTProvider",
     "STTSession",
     "SessionAuthenticator",

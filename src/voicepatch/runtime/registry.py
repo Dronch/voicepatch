@@ -34,6 +34,9 @@ from voicepatch.ports import (
     LogLevel,
     MediaTransport,
     MetricKind,
+    PersistenceAdmission,
+    PersistenceLease,
+    PersistenceUnavailable,
     STTProvider,
     Telemetry,
     TTSProvider,
@@ -106,6 +109,7 @@ class SessionRegistryDependencies:
     identifiers: IdentifierSource
     attachment_authorizer: BackendAttachmentAuthorizer
     telemetry: Telemetry = NO_OP_TELEMETRY
+    persistence_admission: PersistenceAdmission | None = None
 
 
 type _State = Literal["queued", "matching", "assigned", "withdrawn", "rejected"]
@@ -395,6 +399,7 @@ class SessionRegistry:
             self._remove_empty_scope(scope_id)
 
     async def _complete_match(self, match: _Match) -> None:
+        persistence: PersistenceLease | None = None
         try:
             await asyncio.sleep(0)
             if match.media.state == "withdrawn" or match.backend.state == "withdrawn":
@@ -409,6 +414,10 @@ class SessionRegistry:
                     session_principal=context.principal,
                 ),
             )
+            if self._dependencies.persistence_admission is not None:
+                persistence = await self._dependencies.persistence_admission.reserve(
+                    context.session_id
+                )
             runtime = SessionRuntime(
                 context,
                 match.backend.capabilities,
@@ -424,6 +433,7 @@ class SessionRegistry:
                     clock=self._dependencies.clock,
                     identifiers=self._dependencies.identifiers,
                     telemetry=self._dependencies.telemetry,
+                    persistence=persistence,
                 ),
                 subscriptions=match.backend.subscriptions,
             )
@@ -449,6 +459,13 @@ class SessionRegistry:
                         ),
                         f"voicepatch:session:{context.session_id}",
                     )
+                    if persistence is not None:
+                        reservation = persistence
+
+                        def release_reservation(_: asyncio.Task[None]) -> None:
+                            reservation.release()
+
+                        task.add_done_callback(release_reservation)
                     self._active[context.session_id] = task
                     self._active_runtimes[context.session_id] = runtime
                     self._idle.clear()
@@ -461,6 +478,10 @@ class SessionRegistry:
                 await self._reject_match(match, ErrorCode.CANCELLED, "admission was cancelled")
         except AuthenticationRejected as error:
             await self._reject_match(match, error.code, error.message)
+        except PersistenceUnavailable:
+            await self._reject_match(
+                match, ErrorCode.UNAVAILABLE, "required persistence is unavailable"
+            )
         except asyncio.CancelledError:
             await asyncio.shield(
                 self._reject_match(match, ErrorCode.CANCELLED, "session registry closed")
@@ -468,6 +489,9 @@ class SessionRegistry:
             raise
         except Exception:
             await self._reject_match(match, ErrorCode.INTERNAL, "session admission failed")
+        finally:
+            if persistence is not None and match.media.state != "assigned":
+                persistence.release()
 
     async def _reject_match(self, match: _Match, code: ErrorCode, message: str) -> None:
         async with self._lock:
