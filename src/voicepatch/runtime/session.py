@@ -636,7 +636,12 @@ class SessionRuntime:
             )
             message = envelope.message
             if isinstance(message, _EffectFailed):
-                self._adapter_error("runtime", type(message.effect).__name__, ErrorCode.INTERNAL)
+                code = (
+                    ErrorCode.DEADLINE_EXCEEDED
+                    if isinstance(message.error, DeadlineExceeded)
+                    else ErrorCode.INTERNAL
+                )
+                self._adapter_error("runtime", type(message.effect).__name__, code)
                 raise SessionEffectError("session effect failed") from message.error
             if isinstance(message, _EffectSucceeded):
                 if isinstance(message.effect, EmitSessionStarted):

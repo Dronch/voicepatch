@@ -314,6 +314,39 @@ async def test_fatal_effect_failure_cancels_siblings_and_cleans_up() -> None:
 
 
 @pytest.mark.asyncio
+async def test_stalled_backend_send_expires_and_cleans_up_session() -> None:
+    context = _context()
+    stalled = AsyncGate()
+    fakes = _fakes(backend=FakeBackendProvider(send=AsyncOperationScenario(gate=stalled)))
+    runtime = _runtime(context, fakes)
+
+    async with asyncio.timeout(2):
+        running = asyncio.create_task(runtime.run())
+        try:
+            await stalled.wait_until_entered()
+            fakes.clock.advance_ns(_config().operation_timeout_ms * 1_000_000)
+            with pytest.raises(SessionRuntimeError, match="session task failed"):
+                await running
+        finally:
+            if not running.done():
+                running.cancel()
+                await asyncio.gather(running, return_exceptions=True)
+
+    assert fakes.backend.sessions[0].closed and fakes.transport.closed
+    assert all(provider.sessions[0].closed for provider in (fakes.vad, fakes.stt, fakes.tts))
+    assert _owned_task_names(context) == []
+    assert fakes.clock.pending_waiter_count == 0
+    assert any(
+        log.event == "adapter.error" and dict(log.attributes)["code"] == ErrorCode.DEADLINE_EXCEEDED
+        for log in fakes.telemetry.logs
+    )
+    assert any(
+        trace.name == "voicepatch.session" and trace.status is TraceStatus.ERROR
+        for trace in fakes.telemetry.traces
+    )
+
+
+@pytest.mark.asyncio
 async def test_caller_cancellation_cleans_up_session_resources() -> None:
     context = _context()
     fakes = _fakes()

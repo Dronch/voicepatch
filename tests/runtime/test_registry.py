@@ -217,6 +217,15 @@ async def test_postgres_queue_drops_excess_writes_while_database_is_stalled(
         gate.release()
         await store.aclose()
 
+    assert (
+        max(
+            metric.value
+            for metric in telemetry.metrics
+            if metric.name == "voicepatch_persistence_queue_depth"
+        )
+        == 1
+    )
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("required", [False, True])
@@ -280,6 +289,9 @@ async def test_registry_applies_durability_policy_when_database_fails(
     finally:
         await registry.aclose()
         await store.aclose()
+
+    assert registry.active_session_count == 0
+    assert pair.transport.closed
 
 
 @pytest.mark.asyncio

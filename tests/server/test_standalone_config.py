@@ -252,9 +252,11 @@ async def test_sigterm_keeps_probes_online_and_bounds_session_cleanup() -> None:
             AsyncExitStack() as websocket_stack,
         ):
             await _wait_for_readiness(client, 200)
+            connections: list[ClientConnection] = []
             for _ in range(2):
                 backend = await websocket_stack.enter_async_context(connect(ws + "/v1/sessions"))
                 media = await websocket_stack.enter_async_context(connect(ws + "/v1/media"))
+                connections.extend((backend, media))
                 wire = BackendWireState()
                 await backend.send(json.dumps(wire.handshake_request()))
                 await _connect(media)
@@ -272,6 +274,7 @@ async def test_sigterm_keeps_probes_online_and_bounds_session_cleanup() -> None:
                 assert rejected.value.response.status_code == 503
             output, _ = await asyncio.wait_for(process.communicate(), timeout=3)
             elapsed = asyncio.get_running_loop().time() - started
+            await asyncio.gather(*(connection.wait_closed() for connection in connections))
 
         assert live.status_code == 200
         assert process.returncode == 0, output.decode()

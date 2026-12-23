@@ -12,6 +12,7 @@ from voicepatch.contracts import (
     ContentFormat,
     ConversationId,
     ErrorCode,
+    ErrorScope,
     GenerationId,
     GenerationOutcome,
     PlaybackAccuracy,
@@ -205,6 +206,85 @@ async def test_slow_transport_fails_generation_at_backpressure_deadline() -> Non
     assert terminations[0].error is not None
     assert terminations[0].error.code is ErrorCode.DEADLINE_EXCEEDED
     assert provider.sessions[0].generations[0].cancelled
+
+
+@pytest.mark.asyncio
+async def test_stalled_tts_fails_only_its_generation_without_replaying_pcm() -> None:
+    context = SessionContext(
+        session_id=SessionId(uuid4()),
+        conversation_id=ConversationId(uuid4()),
+        connection_id=ConnectionId(uuid4()),
+    )
+    stall = AsyncGate()
+    provider = FakeTTSProvider(
+        (
+            FakeTTSGenerationScenario(
+                audio=AsyncStreamScenario((_frame(0),), end=AsyncOperationScenario(gate=stall)),
+            ),
+            FakeTTSGenerationScenario(audio=AsyncStreamScenario((_frame(1),))),
+        )
+    )
+    tts = await provider.open_session(context)
+    transport = FakeMediaTransport()
+    clock = ManualClock()
+    telemetry = TelemetryRecorder()
+    terminations: list[GenerationTerminated] = []
+
+    async def report(event: GenerationTerminated) -> None:
+        terminations.append(event)
+
+    runtime = PlaybackRuntime(
+        context.session_id,
+        OUTPUT_FORMAT,
+        100,
+        100,
+        8,
+        tts,
+        transport,
+        InMemoryLedgerStore(),
+        clock,
+        DeterministicIdentifierSource(),
+        report,
+        lambda effect: None,
+        telemetry,
+    )
+    turn_id = TurnId(uuid4())
+    stalled_id = GenerationId(uuid4())
+    next_id = GenerationId(uuid4())
+    segment = SpeechSegment(
+        segment_id=SegmentId(uuid4()), index=0, content="hello", format=ContentFormat.PLAIN_TEXT
+    )
+
+    async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+        generation_worker = tasks.create_task(runtime.run_generation_worker())
+        playback_worker = tasks.create_task(runtime.run_playback_worker())
+        try:
+            await runtime.apply(StartGeneration(stalled_id, turn_id))
+            await runtime.apply(SynthesizeSegment(stalled_id, turn_id, segment))
+            await stall.wait_until_entered()
+            await _wait_until(lambda: transport.sent_audio == [_frame(0)])
+            clock.advance_ns(100_000_000)
+            await _wait_until(lambda: len(terminations) == 1)
+            await runtime.wait_generation_idle()
+            await runtime.apply(StartGeneration(next_id, turn_id))
+            await runtime.apply(SynthesizeSegment(next_id, turn_id, segment))
+            await runtime.apply(FinishGeneration(next_id, turn_id))
+            await _wait_until(lambda: len(terminations) == 2)
+        finally:
+            generation_worker.cancel()
+            playback_worker.cancel()
+
+    assert transport.sent_audio == [_frame(0), _frame(1)]
+    failure, success = terminations
+    assert failure.outcome is GenerationOutcome.FAILED
+    assert failure.error is not None
+    assert failure.error.code is ErrorCode.DEADLINE_EXCEEDED
+    assert failure.error.scope is ErrorScope.GENERATION
+    assert success.outcome is GenerationOutcome.COMPLETED
+    assert all(generation.closed for generation in tts.generations)
+    assert tts.generations[0].cancelled
+    assert any(log.event == "playback.error" for log in telemetry.logs)
+    assert clock.pending_waiter_count == 0
 
 
 @pytest.mark.asyncio

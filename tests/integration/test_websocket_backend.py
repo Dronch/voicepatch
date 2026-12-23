@@ -30,6 +30,7 @@ from voicepatch.contracts import (
     BackendPrincipal,
     ContentFormat,
     ErrorCode,
+    ErrorScope,
     GenerationFinishCommand,
     GenerationId,
     GenerationSegmentCommand,
@@ -39,6 +40,8 @@ from voicepatch.contracts import (
     SampleFormat,
     SegmentId,
     SessionAuthentication,
+    SessionClosedEvent,
+    SessionOutcome,
     SessionPrincipal,
     SpeechObservation,
     SpeechSegment,
@@ -287,6 +290,7 @@ async def _wait_until(predicate: Callable[[], bool]) -> None:
 async def _assign_session(
     registry: SessionRegistry,
     websocket: ClientConnection,
+    transport: FakeMediaTransport | None = None,
 ) -> SessionAssignment:
     await websocket.send('{"protocol_version":1,"type":"backend.connect"}')
     waiting = await _receive_json(websocket)
@@ -297,7 +301,7 @@ async def _assign_session(
                     principal=SessionPrincipal(),
                     routing_scope=SCOPE,
                 ),
-                transport=FakeMediaTransport(),
+                transport=transport or FakeMediaTransport(),
                 config=_runtime_config(),
             )
         )
@@ -562,10 +566,11 @@ async def test_backend_sequence_gap_closes_connection() -> None:
 
 
 @pytest.mark.asyncio
-async def test_backend_resume_replays_missing_messages_without_repeating_command() -> None:
+async def test_backend_resume_replays_missing_messages_without_replaying_pcm() -> None:
     journal = RecordingEventJournal()
     registry = _registry(SystemClock(), event_journal=journal)
     telemetry = TelemetryRecorder()
+    transport = FakeMediaTransport()
 
     async with _serve(_app(registry, telemetry=telemetry)) as uri:
         async with connect(uri) as websocket:
@@ -578,27 +583,45 @@ async def test_backend_resume_replays_missing_messages_without_repeating_command
                             principal=SessionPrincipal(),
                             routing_scope=SCOPE,
                         ),
-                        transport=FakeMediaTransport(),
+                        transport=transport,
                         config=_runtime_config(),
                     )
                 )
             )
             assigned = await _receive_json(websocket)
             assignment = await media_task
-            started = await _receive_json(websocket)
+            await _receive_json(websocket)
             command = GenerationStartCommand(
                 message_id=MessageId(uuid4()),
                 session_id=assignment.context.session_id,
                 turn_id=TurnId(uuid4()),
                 generation_id=GenerationId(uuid4()),
             )
-            encoded = _command_envelope(command, 1)
-
+            await websocket.send(_command_envelope(command, 1))
+            seen = await _receive_command_result(websocket, command.message_id)
+            segment_command = GenerationSegmentCommand(
+                message_id=MessageId(uuid4()),
+                session_id=command.session_id,
+                turn_id=command.turn_id,
+                generation_id=command.generation_id,
+                segment=SpeechSegment(
+                    segment_id=SegmentId(uuid4()),
+                    index=0,
+                    content="hello",
+                    format=ContentFormat.PLAIN_TEXT,
+                ),
+            )
+            encoded = _command_envelope(segment_command, 2)
             await websocket.send(encoded)
-            result = await _receive_command_result(websocket, command.message_id)
+            result = await _receive_command_result(websocket, segment_command.message_id)
+            await _wait_until(lambda: transport.sent_audio == [_output_frame()])
 
-        for _ in range(10):
-            await asyncio.sleep(0)
+        await _wait_until(
+            lambda: any(
+                metric.name == "voicepatch_backend_disconnects_total"
+                for metric in telemetry.metrics
+            )
+        )
 
         async with connect(uri) as resumed_websocket:
             await resumed_websocket.send(
@@ -608,24 +631,24 @@ async def test_backend_resume_replays_missing_messages_without_repeating_command
                         "type": "backend.resume",
                         "session_id": str(assignment.context.session_id),
                         "resume_token": assigned["resume_token"],
-                        "last_gateway_sequence": started["sequence"],
+                        "last_gateway_sequence": seen["sequence"],
                     }
                 )
             )
             resumed = await _receive_json(resumed_websocket)
             replayed = await _receive_json(resumed_websocket)
             await resumed_websocket.send(encoded)
-            duplicate = await _receive_command_result(resumed_websocket, command.message_id)
+            duplicate = await _receive_command_result(resumed_websocket, segment_command.message_id)
 
             assert resumed["type"] == "session.resumed"
             assert resumed["resume_token"] != assigned["resume_token"]
-            assert resumed["next_backend_sequence"] == 2
+            assert resumed["next_backend_sequence"] == 3
             assert resumed["next_gateway_sequence"] == result["sequence"] + 1
             assert replayed == result
             assert duplicate["payload"] == result["payload"]
             assert duplicate["sequence"] == result["sequence"] + 1
             assert (
-                sum(isinstance(record, GenerationStartCommand) for record in journal.records) == 1
+                sum(isinstance(record, GenerationSegmentCommand) for record in journal.records) == 1
             )
             assert any(
                 metric.name == "voicepatch_backend_resumes_total"
@@ -646,6 +669,39 @@ async def test_backend_resume_replays_missing_messages_without_repeating_command
 
     await _wait_until(lambda: registry.active_session_count == 0)
     await registry.aclose()
+    assert transport.sent_audio == [_output_frame()]
+    assert transport.closed
+
+
+@pytest.mark.asyncio
+async def test_backend_disconnect_without_resume_expires_and_releases_session() -> None:
+    journal = RecordingEventJournal()
+    registry = _registry(SystemClock(), event_journal=journal)
+    telemetry = TelemetryRecorder()
+    transport = FakeMediaTransport()
+    app = _app(registry, backend_disconnect_grace_ms=20, telemetry=telemetry)
+
+    try:
+        async with _serve(app) as uri, asyncio.timeout(2):
+            async with connect(uri) as websocket:
+                assignment = await _assign_session(registry, websocket, transport)
+            await registry.wait_drained()
+    finally:
+        await registry.aclose()
+
+    closed = next(record for record in journal.records if isinstance(record, SessionClosedEvent))
+    assert closed.outcome is SessionOutcome.FAILED
+    assert closed.error is not None
+    assert (closed.error.code, closed.error.scope) == (ErrorCode.UNAVAILABLE, ErrorScope.SESSION)
+    assert transport.closed and registry.active_session_count == 0
+    assert not any(
+        task.get_name().startswith(f"voicepatch:{assignment.context.session_id}:")
+        for task in asyncio.all_tasks()
+    )
+    assert any(
+        metric.name == "voicepatch_backend_resume_grace_expirations_total"
+        for metric in telemetry.metrics
+    )
 
 
 @pytest.mark.asyncio

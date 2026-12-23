@@ -363,7 +363,8 @@ class PlaybackRuntime:
                 )
             )
             self._active_tts = generation
-            async for frame in generation.audio():
+            audio = generation.audio()
+            while (frame := await self._run_operation(anext(audio, None))) is not None:
                 if epoch != self._epoch or effect.generation_id != self._active_generation_id:
                     self._telemetry.metric(
                         "voicepatch_late_audio_frames_total",
@@ -412,7 +413,7 @@ class PlaybackRuntime:
             await self._fail_generation(
                 effect.generation_id,
                 ErrorCode.DEADLINE_EXCEEDED,
-                "outbound audio deadline exceeded",
+                "playback operation deadline exceeded",
             )
         except Exception:
             await self._fail_generation(

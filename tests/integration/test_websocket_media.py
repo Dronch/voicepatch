@@ -18,6 +18,9 @@ from voicepatch.contracts import (
     AudioFrame,
     ConnectionId,
     ConversationId,
+    ErrorCode,
+    ErrorInfo,
+    ErrorScope,
     NegotiatedCapabilities,
     RoutingScopeId,
     SampleFormat,
@@ -307,6 +310,33 @@ async def test_media_websocket_streams_pcm_and_breaks_playback() -> None:
             if metric.name == "voicepatch_media_underruns_total"
         ] == [2, 1]
         assert sum(log.event == "playback.buffer_underrun" for log in telemetry.logs) == 2
+
+
+@pytest.mark.asyncio
+async def test_media_disconnect_notifies_runtime_and_unblocks_audio_reader() -> None:
+    admission = _MediaAdmissionService()
+    endpoint = MediaWebSocketEndpoint(
+        admission,
+        _SessionAuthenticator(),
+        _runtime_config,
+        RandomIdentifierSource(),
+    )
+
+    async with _serve(create_websocket_app(media=endpoint)) as uri, asyncio.timeout(2):
+        async with connect(uri) as websocket:
+            await _connect_media(websocket)
+            await websocket.send('{"protocol_version":1,"type":"media.start"}')
+            assert admission.admission is not None
+            transport = admission.admission.transport
+            reader = asyncio.ensure_future(anext(aiter(transport.incoming_audio())))
+        await admission.runtime.shutdown_requested.wait()
+        with pytest.raises(RuntimeError, match="media connection closed"):
+            await reader
+
+    ((outcome, error),) = admission.runtime.shutdowns
+    assert outcome is SessionOutcome.FAILED
+    assert isinstance(error, ErrorInfo)
+    assert (error.code, error.scope) == (ErrorCode.UNAVAILABLE, ErrorScope.SESSION)
 
 
 @pytest.mark.asyncio
