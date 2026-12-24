@@ -41,6 +41,10 @@ VOICEPATCH_ARTIFACT_CACHE=/path/to/cache docker compose \
 The real profile uses Silero VAD, sherpa-onnx streaming STT, and Kokoro TTS.
 Model initialization is part of process startup, so `/readyz` remains unavailable
 until all three shared providers have loaded and warmed successfully.
+Each gateway process loads its own copy of the models and shares them across
+its sessions. In the local CPU benchmark, two gateways with one session each
+had lower first-audio latency than two gateways sharing a single Kokoro worker.
+Budget model memory per gateway replica.
 
 For a local conversational backend, fetch the pinned Qwen model into the same
 artifact cache:
