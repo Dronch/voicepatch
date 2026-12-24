@@ -35,6 +35,7 @@ browser-test:
 
 benchmark-smoke:
 	uv run python -m benchmarks.speech.smoke
+	uv run python -m benchmarks.load.run --smoke
 
 check: lint typecheck architecture schemas-check test browser-test
 
