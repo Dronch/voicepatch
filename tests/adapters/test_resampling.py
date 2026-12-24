@@ -1,10 +1,23 @@
+import os
+
 import numpy as np
 import pytest
 
-from voicepatch.adapters.resampling import LibsamplerateResamplerFactory
+from voicepatch.adapters.resampling import LibsamplerateResamplerFactory, SwresampleResamplerFactory
 from voicepatch.contracts import AudioFormat, AudioFrame, SampleFormat
+from voicepatch.ports import AudioResamplerFactory
 
 NANOSECONDS_PER_SECOND = 1_000_000_000
+
+
+@pytest.fixture(params=("libsamplerate", "libswresample"))
+def factory(request: pytest.FixtureRequest) -> AudioResamplerFactory:
+    if request.param == "libsamplerate":
+        return LibsamplerateResamplerFactory()
+    library = os.getenv("VOICEPATCH_TEST_SWRESAMPLE")
+    if not library:
+        pytest.skip("set VOICEPATCH_TEST_SWRESAMPLE to a shared library path or auto")
+    return SwresampleResamplerFactory(None if library == "auto" else library)
 
 
 def _signal(sample_rate_hz: int, duration_ms: int = 200) -> np.ndarray:
@@ -45,10 +58,11 @@ def _frames(
 
 
 def _resample(
+    factory: AudioResamplerFactory,
     frames: tuple[AudioFrame, ...],
     output_rate_hz: int,
 ) -> tuple[AudioFrame, ...]:
-    resampler = LibsamplerateResamplerFactory().create(
+    resampler = factory.create(
         AudioFormat(sample_rate_hz=frames[0].sample_rate_hz),
         AudioFormat(sample_rate_hz=output_rate_hz),
     )
@@ -66,18 +80,20 @@ def _resample(
         (48_000, 16_000),
         (24_000, 16_000),
         (16_000, 24_000),
+        (44_100, 16_000),
     ],
 )
 def test_streaming_resampler_preserves_continuity_and_timeline(
+    factory: AudioResamplerFactory,
     input_rate_hz: int,
     output_rate_hz: int,
 ) -> None:
-    samples = _signal(input_rate_hz)
+    samples = _signal(input_rate_hz)[:-1]
     chunked_input = _frames(samples, input_rate_hz, (137, 911, 23, 480))
     single_input = _frames(samples, input_rate_hz, (len(samples),))
 
-    chunked_output = _resample(chunked_input, output_rate_hz)
-    single_output = _resample(single_input, output_rate_hz)
+    chunked_output = _resample(factory, chunked_input, output_rate_hz)
+    single_output = _resample(factory, single_input, output_rate_hz)
 
     chunked_pcm = b"".join(frame.data for frame in chunked_output)
     single_pcm = b"".join(frame.data for frame in single_output)
@@ -90,10 +106,9 @@ def test_streaming_resampler_preserves_continuity_and_timeline(
     assert emitted_samples == len(samples) * output_rate_hz // input_rate_hz
 
 
-def test_discontinuity_discards_filter_history() -> None:
+def test_discontinuity_discards_filter_history(factory: AudioResamplerFactory) -> None:
     input_format = AudioFormat(sample_rate_hz=48_000)
     output_format = AudioFormat(sample_rate_hz=16_000)
-    factory = LibsamplerateResamplerFactory()
     resampler = factory.create(input_format, output_format)
     preceding = _frames(_signal(48_000, 40), 48_000, (960,))
     silence = np.zeros(1_920, dtype="<i2")
@@ -110,7 +125,7 @@ def test_discontinuity_discards_filter_history() -> None:
         resampler.process(frame)
     actual = [output for frame in discontinuous for output in resampler.process(frame)]
     actual.extend(resampler.flush())
-    expected = _resample(discontinuous, 16_000)
+    expected = _resample(factory, discontinuous, 16_000)
 
     assert b"".join(frame.data for frame in actual) == b"".join(frame.data for frame in expected)
     assert actual[0].timestamp_ns == 5_000_000_000
@@ -118,9 +133,11 @@ def test_discontinuity_discards_filter_history() -> None:
     assert actual[0].discontinuity
 
 
-def test_reset_reopens_stream_and_requires_explicit_timestamp_discontinuity() -> None:
+def test_reset_reopens_stream_and_requires_explicit_timestamp_discontinuity(
+    factory: AudioResamplerFactory,
+) -> None:
     input_format = AudioFormat(sample_rate_hz=48_000)
-    resampler = LibsamplerateResamplerFactory().create(
+    resampler = factory.create(
         input_format,
         AudioFormat(sample_rate_hz=16_000),
     )
@@ -145,3 +162,28 @@ def test_reset_reopens_stream_and_requires_explicit_timestamp_discontinuity() ->
     restarted = resampler.process(frame)
 
     assert restarted[0].discontinuity
+
+
+def test_flush_preserves_duration_for_stream_shorter_than_filter(
+    factory: AudioResamplerFactory,
+) -> None:
+    samples = np.array([4_000, 8_000, 4_000, 0, -4_000, -8_000, -4_000], dtype="<i2")
+    frames = _frames(samples, 48_000, (2, 1), discontinuity=True)
+
+    output = _resample(factory, frames, 16_000)
+
+    assert sum(frame.sample_count for frame in output) == 2
+    assert output[0].timestamp_ns == frames[0].timestamp_ns
+    assert output[0].discontinuity
+
+
+def test_swresample_identity_does_not_load_native_library() -> None:
+    audio_format = AudioFormat(sample_rate_hz=16_000)
+    resampler = SwresampleResamplerFactory("/missing/libswresample").create(
+        audio_format, audio_format
+    )
+    (frame,) = _frames(_signal(16_000, 20), 16_000, (320,))
+
+    output = resampler.process(frame)
+
+    assert output == (frame,)

@@ -126,3 +126,43 @@ report includes word error rate. Accelerated input defaults to `4x` so the VAD,
 STT, and control paths retain streaming order; adjust it with `--input-speed`.
 Model files are still resolved only from the explicit artifact cache, and this
 eval is not part of mandatory CI.
+
+## Streaming PCM resampling
+
+`LibsamplerateResamplerFactory` provides the existing `local-speech` adapter.
+Hosts can opt into `SwresampleResamplerFactory` from
+`voicepatch.adapters.resampling` and supply FFmpeg's shared `libswresample` if
+the system loader cannot find it:
+
+```python
+from voicepatch.adapters.resampling import SwresampleResamplerFactory
+from voicepatch.contracts import AudioFormat
+
+factory = SwresampleResamplerFactory("/path/to/libswresample.dylib")
+resampler = factory.create(AudioFormat(48_000), AudioFormat(16_000))
+```
+
+The adapter targets FFmpeg 5.1–9 (libswresample ABI majors 4–7) on little-endian
+hosts. It loads the
+library in-process and uses one native context per stream. Call `flush()`
+to finish the stream and `reset()` to discard its filter history. Serialize
+calls for each stream. Deployment supplies its own shared library and matching
+dependencies. FFmpeg licensing depends on the selected build. [FFmpeg licensing and build flags](https://ffmpeg.org/legal.html)
+
+Use the pinned LibriSpeech fixture prepared above to run the comparison:
+
+```console
+uv run python -m benchmarks.speech.resampling \
+  --library /path/to/libswresample.dylib --speech-wav /path/to/1089-134686-0001.wav \
+  --sessions 32
+
+VOICEPATCH_TEST_SWRESAMPLE=/path/to/libswresample.dylib \
+  uv run pytest tests/adapters/test_resampling.py
+```
+
+On Linux, use the installed shared object path or omit `--library` and set
+`VOICEPATCH_TEST_SWRESAMPLE=auto` for system lookup. Use `--reverse-order`
+to repeat with the adapters swapped. The comparison measures passband and
+stopband response, speech round-trip error, per-frame latency, conversion CPU,
+and delay of a 1 ms asyncio probe. A `null` quality reading means zero
+residual at PCM S16LE precision for that probe.
