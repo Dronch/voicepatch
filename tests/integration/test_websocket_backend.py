@@ -2,12 +2,13 @@ import asyncio
 import json
 import socket
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import uvicorn
+from benchmarks.llm.media_smoke import _connect
 from starlette import status
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosedError, InvalidStatus
@@ -41,6 +42,7 @@ from voicepatch.contracts import (
     SegmentId,
     SessionAuthentication,
     SessionClosedEvent,
+    SessionId,
     SessionOutcome,
     SessionPrincipal,
     SpeechObservation,
@@ -57,8 +59,9 @@ from voicepatch.runtime.timing import SystemClock
 from voicepatch.server import (
     BackendWebSocketConfig,
     BackendWebSocketEndpoint,
+    MediaWebSocketEndpoint,
     WebSocketCredentials,
-    create_backend_app,
+    create_websocket_app,
 )
 from voicepatch.testing import (
     AsyncStreamScenario,
@@ -268,7 +271,15 @@ def _app(
         ),
         telemetry=telemetry,
     )
-    return create_backend_app(endpoint)
+    media = MediaWebSocketEndpoint(
+        registry, _MediaAuthenticator(), lambda _: _runtime_config(), RandomIdentifierSource()
+    )
+    return create_websocket_app(backend=endpoint, media=media)
+
+
+class _MediaAuthenticator:
+    async def authenticate_session(self, credentials: object) -> SessionAuthentication:
+        return SessionAuthentication(principal=SessionPrincipal(), routing_scope=SCOPE)
 
 
 async def _receive_json(websocket: ClientConnection) -> dict[str, Any]:
@@ -566,34 +577,49 @@ async def test_backend_sequence_gap_closes_connection() -> None:
 
 
 @pytest.mark.asyncio
-async def test_backend_resume_replays_missing_messages_without_replaying_pcm() -> None:
+async def test_shard_routes_pair_and_resume_without_replaying_pcm() -> None:
     journal = RecordingEventJournal()
     registry = _registry(SystemClock(), event_journal=journal)
     telemetry = TelemetryRecorder()
-    transport = FakeMediaTransport()
+    other_registry = _registry(SystemClock())
+    other_telemetry = TelemetryRecorder()
 
-    async with _serve(_app(registry, telemetry=telemetry)) as uri:
+    async with (
+        asyncio.timeout(8),
+        _serve(_app(registry, telemetry=telemetry)) as uri,
+        _serve(_app(other_registry, telemetry=other_telemetry)) as other_uri,
+        AsyncExitStack() as cleanup,
+    ):
+        cleanup.push_async_callback(other_registry.aclose)
+        cleanup.push_async_callback(registry.aclose)
+        media = await cleanup.enter_async_context(
+            connect(uri.removesuffix("/v1/sessions") + "/v1/media")
+        )
         async with connect(uri) as websocket:
             await websocket.send('{"protocol_version":1,"type":"backend.connect"}')
             assert (await _receive_json(websocket))["type"] == "backend.waiting"
-            media_task = asyncio.create_task(
-                registry.admit_media(
-                    MediaAdmission(
-                        authentication=SessionAuthentication(
-                            principal=SessionPrincipal(),
-                            routing_scope=SCOPE,
-                        ),
-                        transport=transport,
-                        config=_runtime_config(),
-                    )
-                )
-            )
+            async with connect(other_uri.removesuffix("/v1/sessions") + "/v1/media") as wrong_media:
+                pending = asyncio.create_task(_connect(wrong_media))
+                try:
+                    await _wait_until(lambda: other_registry.pending_media_count == 1)
+                    assert registry.pending_backend_count == 1
+                    assert registry.active_session_count == other_registry.active_session_count == 0
+                    media_session_id = await _connect(media)
+                    assert other_registry.active_session_count == 0
+                finally:
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
+
+            await media.send('{"protocol_version":1,"type":"media.start"}')
             assigned = await _receive_json(websocket)
-            assignment = await media_task
-            await _receive_json(websocket)
+            started = await _receive_json(websocket)
+            assert assigned["type"] == "session.assigned"
+            assert started["payload"]["type"] == "session.started"
+            assert assigned["context"]["session_id"] == media_session_id == started["session_id"]
+            session_id = SessionId(UUID(media_session_id))
             command = GenerationStartCommand(
                 message_id=MessageId(uuid4()),
-                session_id=assignment.context.session_id,
+                session_id=session_id,
                 turn_id=TurnId(uuid4()),
                 generation_id=GenerationId(uuid4()),
             )
@@ -614,7 +640,7 @@ async def test_backend_resume_replays_missing_messages_without_replaying_pcm() -
             encoded = _command_envelope(segment_command, 2)
             await websocket.send(encoded)
             result = await _receive_command_result(websocket, segment_command.message_id)
-            await _wait_until(lambda: transport.sent_audio == [_output_frame()])
+            assert await media.recv() == _output_frame().data
 
         await _wait_until(
             lambda: any(
@@ -623,24 +649,34 @@ async def test_backend_resume_replays_missing_messages_without_replaying_pcm() -
             )
         )
 
+        resume = json.dumps(
+            {
+                "protocol_version": 1,
+                "type": "backend.resume",
+                "session_id": str(session_id),
+                "resume_token": assigned["resume_token"],
+                "last_gateway_sequence": seen["sequence"],
+            }
+        )
+        async with connect(other_uri) as wrong_backend:
+            await wrong_backend.send(resume)
+            rejected = await _receive_json(wrong_backend)
+            assert rejected["type"] == "connection.rejected"
+            assert rejected["error"]["code"] == ErrorCode.FAILED_PRECONDITION
+            with pytest.raises(ConnectionClosedError) as closed:
+                await wrong_backend.recv()
+            assert closed.value.rcvd is not None
+            assert closed.value.rcvd.code == status.WS_1008_POLICY_VIOLATION
+
         async with connect(uri) as resumed_websocket:
-            await resumed_websocket.send(
-                json.dumps(
-                    {
-                        "protocol_version": 1,
-                        "type": "backend.resume",
-                        "session_id": str(assignment.context.session_id),
-                        "resume_token": assigned["resume_token"],
-                        "last_gateway_sequence": seen["sequence"],
-                    }
-                )
-            )
+            await resumed_websocket.send(resume)
             resumed = await _receive_json(resumed_websocket)
             replayed = await _receive_json(resumed_websocket)
             await resumed_websocket.send(encoded)
             duplicate = await _receive_command_result(resumed_websocket, segment_command.message_id)
 
             assert resumed["type"] == "session.resumed"
+            assert resumed["session_id"] == media_session_id
             assert resumed["resume_token"] != assigned["resume_token"]
             assert resumed["next_backend_sequence"] == 3
             assert resumed["next_gateway_sequence"] == result["sequence"] + 1
@@ -661,16 +697,37 @@ async def test_backend_resume_replays_missing_messages_without_replaying_pcm() -
                 for name, _ in metric.attributes
             )
 
-            await assignment.runtime.request_shutdown()
-            while True:
-                message = await _receive_json(resumed_websocket)
-                if message.get("payload", {}).get("type") == "session.closed":
-                    break
+            await resumed_websocket.send(
+                _command_envelope(
+                    GenerationFinishCommand(
+                        message_id=MessageId(uuid4()),
+                        session_id=session_id,
+                        turn_id=command.turn_id,
+                        generation_id=command.generation_id,
+                    ),
+                    3,
+                )
+            )
+            while (message := await _receive_json(resumed_websocket))["payload"][
+                "type"
+            ] != "generation.outcome":
+                pass
+            assert message["payload"]["outcome"] == "completed"
 
-    await _wait_until(lambda: registry.active_session_count == 0)
-    await registry.aclose()
-    assert transport.sent_audio == [_output_frame()]
-    assert transport.closed
+            await media.send('{"protocol_version":1,"type":"media.stop"}')
+            assert [message async for message in media] == []
+            while (message := await _receive_json(resumed_websocket))["payload"][
+                "type"
+            ] != "session.closed":
+                pass
+            assert message["payload"]["outcome"] == "completed"
+
+    assert registry.active_session_count == other_registry.active_session_count == 0
+    assert any(
+        metric.name == "voicepatch_backend_resumes_total"
+        and metric.attributes == (("outcome", "unavailable"),)
+        for metric in other_telemetry.metrics
+    )
 
 
 @pytest.mark.asyncio
