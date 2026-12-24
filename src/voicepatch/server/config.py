@@ -2,10 +2,10 @@ import os
 from collections.abc import Mapping
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from voicepatch import SessionRegistryConfig, SessionRuntimeConfig, STTInputMode
-from voicepatch.contracts import AudioFormat, RoutingScopeId
+from voicepatch.contracts import AudioFormat, RoutingScopeId, SampleFormat
 
 from .backend import BackendWebSocketConfig
 from .media import MediaWebSocketConfig
@@ -53,7 +53,7 @@ class StandaloneConfig(BaseModel):
     backend_disconnect_grace_ms: int = Field(gt=0)
 
     media_max_text_message_bytes: int = Field(gt=0)
-    media_max_binary_frame_bytes: int = Field(gt=0)
+    media_max_binary_frame_bytes: int = Field(ge=SampleFormat.PCM_S16LE.bytes_per_sample)
     media_inbound_audio_capacity: int = Field(gt=0)
     media_outbound_audio_capacity: int = Field(gt=0)
     media_authentication_timeout_ms: int = Field(gt=0)
@@ -65,6 +65,11 @@ class StandaloneConfig(BaseModel):
         if not value.strip():
             raise ValueError("value cannot be blank")
         return value
+
+    @model_validator(mode="after")
+    def validate_runtime_limits(self) -> Self:
+        self.runtime_config()
+        return self
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Self:

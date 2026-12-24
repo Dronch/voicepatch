@@ -78,6 +78,22 @@ startup and close in the supervisor lifecycle. The local example uses this
 path. On SIGTERM, session flush and shared writer shutdown use the same
 process deadline, which can cut the writer's local timeout short.
 
+The local example and operations overlay also accept the following overrides
+as environment variables.
+
+| Variable | Default |
+| --- | ---: |
+| `VOICEPATCH_POSTGRES_QUEUE_CAPACITY` | 1,024 |
+| `VOICEPATCH_POSTGRES_BATCH_SIZE` | 64 |
+| `VOICEPATCH_POSTGRES_WRITE_TIMEOUT_MS` | 500 |
+| `VOICEPATCH_POSTGRES_RETRY_LIMIT` | 1 |
+| `VOICEPATCH_POSTGRES_FLUSH_TIMEOUT_MS` | 1,500 |
+| `VOICEPATCH_POSTGRES_CLOSE_TIMEOUT_MS` | 2,000 |
+
+Keep the flush budget above the expected queue wait and retry time if the
+session must confirm a write. A shorter flush budget can expire while the
+writer is still working.
+
 For the opt-in Python integration smoke, migrate a dedicated test database
 and set `VOICEPATCH_TEST_POSTGRES_DSN`, then run:
 

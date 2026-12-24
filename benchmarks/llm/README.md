@@ -40,6 +40,12 @@ device output and browser echo cancellation are outside this run. The echo
 case is a synthetic loopback stress test at 25% amplitude with a 100 ms delay.
 It stops feeding echo after the first playback break to isolate the trigger.
 
+Compare endpointing settings by replaying the same `--fixtures-dir`. Each
+case reports recognition and fixture-start-to-commit timing, unexpected
+playback breaks, and mid-reply stalls separately. Fixture-start-to-commit
+includes the recorded speech duration. It is measured only when each fixture
+has a corresponding commit.
+
 The interruption position is checked against the backend event contract. Its
 `accuracy` field is preserved in the report. With the WebSocket media transport,
 client progress is diagnostic and the backend position is an estimate.

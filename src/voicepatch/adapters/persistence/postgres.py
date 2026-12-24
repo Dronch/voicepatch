@@ -1,11 +1,11 @@
 import asyncio
 import contextlib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from enum import StrEnum
 from importlib import import_module
-from typing import Protocol, cast
+from typing import Protocol, Self, cast
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -65,6 +65,13 @@ class PostgresPersistenceConfig(BaseModel):
     retry_limit: int = Field(default=1, ge=0)
     flush_timeout_ms: int = Field(default=1_500, gt=0)
     close_timeout_ms: int = Field(default=2_000, gt=0)
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str]) -> Self:
+        names = {field: f"VOICEPATCH_POSTGRES_{field.upper()}" for field in cls.model_fields}
+        return cls.model_validate(
+            {field: environ[name] for field, name in names.items() if name in environ}
+        )
 
 
 class _Connection(Protocol):

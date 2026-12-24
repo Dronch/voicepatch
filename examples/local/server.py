@@ -7,7 +7,11 @@ from uuid import UUID, uuid4
 from examples.local.speech import create_speech_providers
 
 from voicepatch.adapters.auth import RoutingScopeAuthorizer
-from voicepatch.adapters.persistence.postgres import PersistenceMode, PostgresPersistence
+from voicepatch.adapters.persistence.postgres import (
+    PersistenceMode,
+    PostgresPersistence,
+    PostgresPersistenceConfig,
+)
 from voicepatch.contracts import (
     BackendAuthentication,
     BackendPrincipal,
@@ -91,7 +95,13 @@ async def run() -> None:
     persistence = (
         None
         if mode is PersistenceMode.OFF
-        else PostgresPersistence(dsn, mode, clock, telemetry=otlp or PersistenceLogTelemetry())
+        else PostgresPersistence(
+            dsn,
+            mode,
+            clock,
+            config=PostgresPersistenceConfig.from_env(os.environ),
+            telemetry=otlp or PersistenceLogTelemetry(),
+        )
     )
     process = create_standalone_process(
         config,

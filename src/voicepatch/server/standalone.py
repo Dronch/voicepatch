@@ -68,6 +68,7 @@ def create_standalone_process(
     metrics_exporter: MetricsExporter | None = None,
     resources: Sequence[ProcessResource] = (),
 ) -> StandaloneProcess:
+    runtime_config = config.runtime_config()
     lifecycle = ProcessLifecycle(dependencies.telemetry)
     registry = SessionRegistry(
         config.registry_config(),
@@ -99,7 +100,7 @@ def create_standalone_process(
     media = MediaWebSocketEndpoint(
         registry,
         dependencies.media_authenticator,
-        lambda request: config.runtime_config(),
+        lambda request: runtime_config,
         dependencies.identifiers,
         config=config.media_websocket_config(),
         clock=dependencies.clock,

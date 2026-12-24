@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 
 from voicepatch import (
     AdmissionRejected,
@@ -143,6 +144,23 @@ def _pair() -> _AdmissionPair:
         transport=transport,
         connection=connection,
     )
+
+
+def test_postgres_config_reads_retry_overrides_and_validates_budget() -> None:
+    overrides = {
+        "VOICEPATCH_POSTGRES_WRITE_TIMEOUT_MS": "350",
+        "VOICEPATCH_POSTGRES_RETRY_LIMIT": "0",
+    }
+
+    config = PostgresPersistenceConfig.from_env(overrides)
+    with pytest.raises(ValidationError, match="write_timeout_ms"):
+        PostgresPersistenceConfig.from_env(
+            overrides | {"VOICEPATCH_POSTGRES_WRITE_TIMEOUT_MS": "0"}
+        )
+
+    assert config.write_timeout_ms == 350
+    assert config.retry_limit == 0
+    assert config.flush_timeout_ms == 1_500
 
 
 class _FaultablePool:

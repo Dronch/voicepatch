@@ -70,7 +70,21 @@ is published on loopback port 8081 for local diagnostics; set
 
 The real-speech profile waits for 650 ms of silence before committing an
 utterance. The base profile uses 500 ms. Override either default with
-`VOICEPATCH_UTTERANCE_ENDPOINT_MS=350 docker compose ...`.
+`VOICEPATCH_UTTERANCE_ENDPOINT_MS=600 docker compose ...`. Keep
+`VOICEPATCH_PAUSE_NOTIFICATION_MS` below the endpoint and
+`VOICEPATCH_PRE_ROLL_MS` within the inbound audio buffer.
+
+| Setting | Reference value | When to change it |
+| --- | --- | --- |
+| `VOICEPATCH_INBOUND_AUDIO_QUEUE_CAPACITY_MS` / `VOICEPATCH_OUTBOUND_AUDIO_QUEUE_CAPACITY_MS` | 1,000 ms inbound, 400 ms fake or 900 ms real outbound | The real profile gives Kokoro time to synthesize the next segment while the current segment plays. Check queue depth, PCM drops, and playback delay with a representative workload before tuning. |
+| `VOICEPATCH_MAX_CONSECUTIVE_AUDIO_OVERFLOWS` | 3 | Change when the deployment needs a different limit on repeated PCM drops before session failure. |
+| `VOICEPATCH_OPERATION_TIMEOUT_MS` | 5,000 ms | Set the deadline for operations including waits for the next TTS frame against the selected provider's measured tail. |
+| `VOICEPATCH_BACKEND_DISCONNECT_GRACE_MS` / `VOICEPATCH_BACKEND_GATEWAY_REPLAY_CAPACITY` | 10,000 ms / 128 messages | Fit the reconnect window and replay capacity to the external backend's reconnect time and message rate. |
+| `VOICEPATCH_SESSION_SHUTDOWN_TIMEOUT_MS` / `VOICEPATCH_PROCESS_SHUTDOWN_TIMEOUT_MS` | 3,000 / 10,000 ms | Allow time for session cleanup and shared resources. The process deadline also applies to work that still runs during drain. |
+| `VOICEPATCH_DOCKER_STOP_GRACE_PERIOD` | 12 s | Set it above the process shutdown budget when changing that budget. |
+
+Set these variables in the host environment or in Compose's environment file.
+The standalone gateway validates the runtime limits during startup.
 
 ## Optional OpenTelemetry export
 

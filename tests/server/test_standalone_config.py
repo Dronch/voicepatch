@@ -106,15 +106,23 @@ def _environment() -> dict[str, str]:
 
 
 def test_standalone_config_builds_typed_component_configs() -> None:
-    config = StandaloneConfig.from_env(_environment())
+    environment = _environment() | {
+        "VOICEPATCH_UTTERANCE_ENDPOINT_MS": "650",
+        "VOICEPATCH_BACKEND_DISCONNECT_GRACE_MS": "8000",
+        "VOICEPATCH_OUTBOUND_AUDIO_QUEUE_CAPACITY_MS": "300",
+    }
 
+    config = StandaloneConfig.from_env(environment)
     runtime = config.runtime_config()
     backend = config.backend_websocket_config()
     media = config.media_websocket_config()
 
     assert runtime.input_audio_format.sample_rate_hz == 16_000
     assert runtime.output_audio_format.sample_rate_hz == 24_000
+    assert runtime.utterance_endpoint_ms == 650
+    assert runtime.outbound_audio_queue_capacity_ms == 300
     assert backend.gateway_replay_capacity == 128
+    assert backend.backend_disconnect_grace_ms == 8_000
     assert media.outbound_audio_capacity == 16
 
 
@@ -128,6 +136,23 @@ def test_standalone_config_rejects_missing_or_invalid_env_before_bind() -> None:
         StandaloneConfig.from_env(missing)
     with pytest.raises(ValidationError):
         StandaloneConfig.from_env(invalid)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error"),
+    [
+        ({"VOICEPATCH_UTTERANCE_ENDPOINT_MS": "300"}, "pause notification"),
+        ({"VOICEPATCH_INBOUND_AUDIO_QUEUE_CAPACITY_MS": "199"}, "pre-roll"),
+        ({"VOICEPATCH_MEDIA_MAX_BINARY_FRAME_BYTES": "1"}, "media_max_binary_frame_bytes"),
+    ],
+)
+def test_standalone_config_rejects_incompatible_limits_at_startup(
+    overrides: dict[str, str], error: str
+) -> None:
+    environment = _environment() | overrides
+
+    with pytest.raises(ValidationError, match=error):
+        StandaloneConfig.from_env(environment)
 
 
 def _dependencies() -> StandaloneDependencies:

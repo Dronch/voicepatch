@@ -385,10 +385,29 @@ async def _case(
     transcripts = [str(line["text"]) for line in dialogue if line["role"] == "user"]
     answers = [str(line["text"]) for line in dialogue if line["role"] == "assistant"]
     speech_starts = [event for event in backend_events if event["type"] == "user.speech.started"]
+    commits = [
+        event["at_ms"] for event in backend_events if event["type"] == "user.utterance.committed"
+    ]
     playback = [event for event in backend_events if event["type"] == "playback.outcome"]
     breaks = [event for event in probe.events if event["type"] == "playback.break"]
     timeline = sorted([*backend_events, *probe.events], key=lambda event: event["at_ms"])
     stalls = _playout_stalls(timeline)
+    fixture_starts = [
+        event["at_ms"] for event in probe.events if event["type"] == "fixture.started"
+    ]
+    fixture_to_commit_ms = (
+        [commit - start for start, commit in zip(fixture_starts, commits, strict=True)]
+        if len(fixture_starts) == len(commits)
+        else None
+    )
+    expected_break = next(
+        (
+            event
+            for event in breaks
+            if interrupt_at_ms is not None and 0 <= event["at_ms"] - interrupt_at_ms <= 1_000
+        ),
+        None,
+    )
     checks = {
         "exact_transcripts": len(transcripts) == len(expected)
         and all(
@@ -412,11 +431,7 @@ async def _case(
             and interruption["generation_id"] == outcomes()[0]["generation_id"]
             and backend_events.index(interruption) < backend_events.index(outcomes()[0])
         )
-        checks["break_after_injected_speech"] = bool(
-            len(breaks) == 1
-            and interrupt_at_ms is not None
-            and 0 <= breaks[0]["at_ms"] - interrupt_at_ms <= 1_000
-        )
+        checks["break_after_injected_speech"] = len(breaks) == 1 and expected_break is not None
         checks["audio_recovered_after_break"] = bool(
             breaks and probe.played_samples > breaks[0]["played_samples"]
         )
@@ -442,6 +457,15 @@ async def _case(
         "checks": checks,
         "errors": errors,
         "dialogue": dialogue,
+        "recognition": {
+            "expected_utterances": expected,
+            "recognized_utterances": len(transcripts),
+            "fixture_to_commit_ms": fixture_to_commit_ms,
+        },
+        "interruptions": {
+            "unexpected_break_count": len(breaks) - int(expected_break is not None),
+            "expected_break_detected": expected_break is not None if name == "interrupt" else None,
+        },
         "timeline": timeline,
         "playback_outcomes": playback,
         "underruns": probe.underruns,
