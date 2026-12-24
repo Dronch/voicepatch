@@ -1,6 +1,8 @@
 const PROTOCOL_VERSION = 1;
 const PCM_FORMAT = "pcm_s16le";
 const DIAGNOSTIC_EVENT_CAPACITY = 100;
+const LATE_INTERRUPTION_MARK_MS = 250;
+const INTERRUPTION_BREAK_WINDOW_MS = 1000;
 
 export class VoicePatchMediaClient {
   constructor(options = {}) {
@@ -31,11 +33,16 @@ export class VoicePatchMediaClient {
     this.diagnosticStartedAtMs = this.now();
     this.lastAudioFrameAtMs = null;
     this.lastPlaybackSnapshot = null;
+    this.lastPlaybackBreak = null;
     this.diagnostics = {
       connectionState: this.status,
       sessionId: null,
       inputFormat: null,
       outputFormat: null,
+      microphoneEchoCancellation: null,
+      playbackBreakCount: 0,
+      interruptionMarkedAtMs: null,
+      markedInterruptionToBreakMs: null,
       bufferedSampleCount: 0,
       droppedSampleCount: 0,
       underrunCount: 0,
@@ -89,6 +96,8 @@ export class VoicePatchMediaClient {
         noiseSuppression: true,
       },
     });
+    const echoCancellation = this.mediaStream.getAudioTracks()[0]?.getSettings?.().echoCancellation;
+    this.diagnostics.microphoneEchoCancellation = echoCancellation ?? null;
     await this.audioContext.audioWorklet.addModule(this.workletModuleUrl);
     const captureChunkSamples = Math.round(
       (this.inputSampleRate * this.captureChunkMs) / 1000,
@@ -204,8 +213,16 @@ export class VoicePatchMediaClient {
       throw new Error(message.error?.message ?? "media connection rejected");
     }
     if (message.type === "playback.break") {
-      this.recordDiagnostic("playback.break", { sequence: message.sequence });
+      this.diagnostics.playbackBreakCount += 1;
+      const { atMs } = this.recordDiagnostic("playback.break", { sequence: message.sequence });
+      this.lastPlaybackBreak = { atMs, frameCount: this.diagnostics.receivedAudioFrameCount };
+      const markedAtMs = this.diagnostics.interruptionMarkedAtMs;
+      if (markedAtMs !== null && this.diagnostics.markedInterruptionToBreakMs === null
+          && atMs - markedAtMs <= INTERRUPTION_BREAK_WINDOW_MS) {
+        this.diagnostics.markedInterruptionToBreakMs = roundedMilliseconds(atMs - markedAtMs);
+      }
       this.playbackNode?.port.postMessage({ type: "clear" });
+      this.emitDiagnostics();
       return false;
     }
     if (message.type !== "media.accepted") {
@@ -296,13 +313,31 @@ export class VoicePatchMediaClient {
     });
   }
 
+  markInterruption() {
+    if (this.status === "connected" && this.diagnostics.interruptionMarkedAtMs === null) {
+      const { atMs } = this.recordDiagnostic("interruption.marked");
+      this.diagnostics.interruptionMarkedAtMs = atMs;
+      const lastBreak = this.lastPlaybackBreak;
+      if (lastBreak && atMs - lastBreak.atMs <= LATE_INTERRUPTION_MARK_MS
+          && lastBreak.frameCount === this.diagnostics.receivedAudioFrameCount) {
+        this.diagnostics.markedInterruptionToBreakMs = roundedMilliseconds(lastBreak.atMs - atMs);
+      }
+      this.emitDiagnostics();
+    }
+  }
+
   resetDiagnostics() {
     this.diagnosticStartedAtMs = this.now();
     this.lastAudioFrameAtMs = null;
     this.lastPlaybackSnapshot = null;
+    this.lastPlaybackBreak = null;
     this.diagnostics.sessionId = null;
     this.diagnostics.inputFormat = null;
     this.diagnostics.outputFormat = null;
+    this.diagnostics.microphoneEchoCancellation = null;
+    this.diagnostics.playbackBreakCount = 0;
+    this.diagnostics.interruptionMarkedAtMs = null;
+    this.diagnostics.markedInterruptionToBreakMs = null;
     this.diagnostics.bufferedSampleCount = 0;
     this.diagnostics.droppedSampleCount = 0;
     this.diagnostics.underrunCount = 0;
@@ -340,14 +375,16 @@ export class VoicePatchMediaClient {
   }
 
   recordDiagnostic(type, fields = {}) {
-    this.diagnostics.events.push({
+    const event = {
       atMs: roundedMilliseconds(this.now() - this.diagnosticStartedAtMs),
       type,
       ...fields,
-    });
+    };
+    this.diagnostics.events.push(event);
     if (this.diagnostics.events.length > DIAGNOSTIC_EVENT_CAPACITY) {
       this.diagnostics.events.shift();
     }
+    return event;
   }
 
   async releaseResources() {

@@ -19,6 +19,11 @@
       <h2>Status</h2>
       <output id="status">disconnected</output>
       <h2>Diagnostics</h2>
+      <div class="actions">
+        <button id="mark-interruption" type="button" disabled>Mark speech onset</button>
+        <button id="copy-diagnostics" type="button" disabled>Copy JSON</button>
+      </div>
+      <span id="copy-status" role="status"></span>
       <pre id="diagnostics">{}</pre>
     </main>
     <script type="module" src="./main.mjs"></script>

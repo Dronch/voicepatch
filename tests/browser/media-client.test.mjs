@@ -91,7 +91,13 @@ test("browser media smoke sends and plays PCM and clears playback on break", asy
   const socket = new FakeSocket();
   const nodes = new Map();
   const diagnostics = [];
-  const track = { stopped: false, stop() { this.stopped = true; } };
+  let now = 0;
+  let captureConstraints;
+  const track = {
+    stopped: false,
+    stop() { this.stopped = true; },
+    getSettings() { return { echoCancellation: false }; },
+  };
   const context = {
     state: "running",
     destination: {},
@@ -110,8 +116,12 @@ test("browser media smoke sends and plays PCM and clears playback on break", asy
       return node;
     },
     mediaDevices: {
-      async getUserMedia() { return { getTracks: () => [track] }; },
+      async getUserMedia(constraints) {
+        captureConstraints = constraints;
+        return { getTracks: () => [track], getAudioTracks: () => [track] };
+      },
     },
+    now: () => now,
     onDiagnostics: (value) => diagnostics.push(value),
   });
   const connecting = client.connect("ws://localhost/v1/media");
@@ -127,8 +137,15 @@ test("browser media smoke sends and plays PCM and clears playback on break", asy
   capture.port.onmessage({ data: { type: "pcm", pcm: capturedPcm } });
   const playbackPcm = new ArrayBuffer(12);
   socket.emit("message", { data: playbackPcm });
+  now += 80;
   socket.emit("message", {
     data: JSON.stringify({ protocol_version: 1, type: "playback.break", sequence: 1 }),
+  });
+  now += 57;
+  client.markInterruption();
+  now += 11000;
+  socket.emit("message", {
+    data: JSON.stringify({ protocol_version: 1, type: "playback.break", sequence: 2 }),
   });
   playback.port.onmessage({
     data: {
@@ -157,6 +174,10 @@ test("browser media smoke sends and plays PCM and clears playback on break", asy
   assert.equal(diagnostics.at(-1).receivedAudioFrameCount, 1);
   assert.equal(diagnostics.at(-1).receivedAudioBytes, 12);
   assert.equal(diagnostics.at(-1).playbackBuffering, false);
+  assert.equal(captureConstraints.audio.echoCancellation, true);
+  assert.equal(diagnostics.at(-1).microphoneEchoCancellation, false);
+  assert.equal(diagnostics.at(-1).playbackBreakCount, 2);
+  assert.equal(diagnostics.at(-1).markedInterruptionToBreakMs, -57);
   assert.equal(diagnostics.at(-1).events.at(-1).type, "playback.stats");
   assert.equal(
     diagnostics.at(-1).events.some((event) => event.type === "playback.break"),
@@ -171,4 +192,22 @@ test("browser media smoke sends and plays PCM and clears playback on break", asy
   assert.equal(track.stopped, true);
   assert.equal(context.state, "closed");
   assert.equal(client.status, "disconnected");
+});
+
+test("a break outside the manual measurement window stays unmatched", async () => {
+  let now = 0;
+  let diagnostics;
+  const client = new VoicePatchMediaClient({
+    mediaDevices: {},
+    now: () => now,
+    onDiagnostics: (value) => { diagnostics = value; },
+  });
+  client.setStatus("connected");
+
+  client.markInterruption();
+  now += 11000;
+  await client.handleSocketMessage(JSON.stringify({ type: "playback.break", sequence: 1 }));
+
+  assert.equal(diagnostics.playbackBreakCount, 1);
+  assert.equal(diagnostics.markedInterruptionToBreakMs, null);
 });

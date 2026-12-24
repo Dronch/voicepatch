@@ -15,3 +15,4 @@ Open `http://127.0.0.1:8000`, enter the standalone media endpoint, and connect.
 Microphone capture requires a secure browser context; loopback HTTP origins are
 treated as secure by current browsers. A disconnect ends the media session.
 Reconnect always creates a new session and does not attempt media resume.
+Use the `endpoint` URL query parameter to prefill the WebSocket address.
