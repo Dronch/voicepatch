@@ -21,6 +21,7 @@ service.
 - Secret-free fake speech profile for development
 - Opt-in local speech with Silero VAD, sherpa-onnx STT, and Kokoro TTS
 - File-backed speech evaluation with captured audio and structured results
+- Opt-in PostgreSQL session metadata and OpenTelemetry export for standalone
 
 The reference real-speech profile is CPU-only and uses approximately 1 GB of
 process memory on the current development baseline. Model weights are downloaded
@@ -47,7 +48,9 @@ docker compose -f examples/local/compose.yaml down
 ```
 
 The [local example](https://github.com/Dronch/voicepatch/blob/main/examples/local/README.md)
-contains the opt-in real-speech setup and its explicit model download commands.
+covers model downloads and the optional Postgres and OTLP setup. The
+[operations runbook](https://github.com/Dronch/voicepatch/blob/main/examples/local/OPERATIONS.md)
+covers verification, backup and restore, and session cleanup.
 Python backend examples are available in
 [embedded](https://github.com/Dronch/voicepatch/blob/main/examples/backends/embedded/README.md)
 and
@@ -68,6 +71,7 @@ base installation:
 ```console
 pip install "voicepatch[server]"
 pip install "voicepatch[otel]"
+pip install "voicepatch[server,postgres,otlp]"
 pip install "voicepatch[vad-silero,stt-sherpa,tts-sherpa]"
 ```
 
@@ -84,6 +88,9 @@ optional.
 - File-backed evaluation is not part of mandatory CI and its measurements are
   not production performance claims.
 - Cloud speech providers are not bundled.
+- The standalone reference uses one gateway process. Keep a session's media and
+  backend on the same gateway. PostgreSQL stores metadata and cannot restore an
+  active session after a restart.
 
 ## Development
 
