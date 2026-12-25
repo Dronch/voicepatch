@@ -114,6 +114,9 @@ When the endpoint is unset, the gateway does not initialize the OTel SDK.
 
 ## Postgres and OTLP Collector overlay
 
+Use the [operations runbook](OPERATIONS.md) for startup checks, backup and
+restore, failure diagnosis, and targeted session cleanup.
+
 Set `VOICEPATCH_POSTGRES_PASSWORD` in your environment or supply it through a
 local Compose environment file. From the repository root, start the overlay
 with its own project name and loopback ports:
